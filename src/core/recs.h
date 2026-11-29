@@ -52,6 +52,10 @@ void recs_set_region(const char *cc);
 const char *recs_langs(void); /* "hi,en": Main and Second language as chosen, else the region's usual ones */
 void recs_set_langs(const char *mainCode, const char *secondCode); /* "" main = Automatic, "" second = None */
 void recs_langs_migrate(void); /* the old "Languages" choice into Main + Second (once; recs_tick calls it) */
+/* the store key of chosen-language slot `slot` (0 main, 1 second, 2.. more): "recsLang<slot+1>" */
+void recs_lang_key(int slot, char *out, size_t cap);
+/* after Settings set slot `slot` to v: v is removed from the other slots, and the slots from the third on close up */
+void recs_langs_tidy(int slot, const char *v);
 const char *recs_region_name(const char *cc); /* "India" */
 void recs_status(char *out, size_t cap); /* Settings' line: on/off, why not, how many picks, how fresh */
 int recs_region_count(void);

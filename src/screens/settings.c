@@ -132,7 +132,7 @@ static const Opt ACCENT_OPTS[] = { { "logo", "From the logo" },
                                    { "graphite", "Graphite" } };
 #define NCAT 11
 #define MAXROWS 48
-static Setting recsS[12];
+static Setting recsS[12 + RECS_MAX_LANGS];
 static Setting playBase[8], playS[8], subsS[9], audS[6], lookS[4], langS[2], keyS[5], addonS[40], acctS[1], supS[7],
     profS[4];
 static Opt subProviderOpts[ADDONS_MAX + 1];
@@ -368,6 +368,24 @@ static int recs_opts(void) {
     Setting *s = &recsS[n++];
     set_s(s, "recsLang2", "Second language", "Shown too, a little less often than the main one", NULL, 0, "");
     lang_choices(s, "None", store_get("recsLang1", ""));
+  }
+  /* more languages (a main one chosen and a second one too): one row each, in order, then one empty row to add the
+     next. Each gets a few rows of its own (new films and series, the best rated, a genre), mixed into Home, Shows and
+     Movies by its place here */
+  if (store_get("recsLang1", "")[0] && store_get("recsLang2", "")[0]) {
+    static char keys[RECS_MAX_LANGS][16];
+    for (int i = 2; i < RECS_MAX_LANGS; i++) {
+      recs_lang_key(i, keys[i], sizeof keys[i]);
+      int has = store_get(keys[i], "")[0] != 0;
+      Setting *s = &recsS[n++];
+      set_s(s, keys[i], has ? "More languages" : "Add a language",
+            has ? "A few rows of its own, mixed in below the first two. None removes it"
+                : "Hindi, Tamil, Telugu, Malayalam...: each gets a few rows of its own",
+            NULL, 0, "");
+      lang_choices(s, "None", NULL);
+      if (!has)
+        break;
+    }
   }
   set_s(
       &recsS[n++], "bgPreview", "Preview on focus",
@@ -908,11 +926,10 @@ int settings_apply_pref(const char *k, const char *v) {
     anime_tab_changed();
   if (!strcmp(k, "netLogs"))
     net_logs_set(v);
-  if (!strcmp(k, "recsLang1")) {
-    if (v[0] && !strcmp(store_get("recsLang2", ""), v))
-      store_set("recsLang2", "");
+  if (!strncmp(k, "recsLang", 8) && k[8] >= '1' && k[8] <= '8' && !k[9]) {
+    recs_langs_tidy(k[8] - '1', v);
     recs_rows_again();
-  }
+  } /* no language twice; the rows for more languages come and go */
   if (!strcmp(k, "bingeWatch"))
     store_set("enableNextVideo", v);
   if (!strcmp(k, "bgTrailer"))
@@ -1008,11 +1025,10 @@ static void set_val(Setting *o, const char *v, int dir) {
     anime_tab_changed();
   if (!strcmp(o->k, "netLogs"))
     net_logs_set(v);
-  if (!strcmp(o->k, "recsLang1")) {
-    if (v[0] && !strcmp(store_get("recsLang2", ""), v))
-      store_set("recsLang2", "");
+  if (!strncmp(o->k, "recsLang", 8) && o->k[8] >= '1' && o->k[8] <= '8' && !o->k[9]) {
+    recs_langs_tidy(o->k[8] - '1', v);
     recs_rows_again();
-  } /* the second list never offers the main one */
+  } /* no language twice (the second list never offers the main one); the rows for more languages come and go */
   if (!strcmp(o->k, "bgTrailer"))
     play_layout(); /* its volume row comes and goes with it, right under it */
   if (!strcmp(o->k, "homeLayout"))

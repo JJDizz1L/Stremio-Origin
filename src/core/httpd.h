@@ -26,7 +26,7 @@ int httpd_typed(int since, char *out, size_t cap);
    screen keeps the count from when it showed its code, a higher one = scanned */
 unsigned httpd_hits(void);
 /* the key page's "Save": called on the server thread with the key as typed; 1 = TMDB accepted it and it is
-   kept. Set by the TMDB module. */
+   kept, 0 = refused, -1 = TMDB did not answer (the page says the network, not the key). Set by the TMDB module. */
 void httpd_set_key_handler(int (*fn)(const char *key));
 /* the Collections page ("/collections"): an export checked and waiting, for the main thread to free; "" = remove them;
  * NULL = nothing */

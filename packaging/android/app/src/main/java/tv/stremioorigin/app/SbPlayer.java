@@ -28,6 +28,7 @@ import androidx.media3.common.VideoSize;
 import androidx.media3.common.text.CueGroup;
 import androidx.media3.datasource.DefaultDataSource;
 import androidx.media3.datasource.DefaultHttpDataSource;
+import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
@@ -80,13 +81,19 @@ public final class SbPlayer {
     }
     static void release() { ui.removeCallbacksAndMessages(null); if (player != null) { player.release(); player = null; } }
 
-    static ExoPlayer make() {
+    static boolean playerPreview; // the player was made for a preview (a trailer behind a card): its small buffer
+    static ExoPlayer make(boolean preview) {
         DefaultHttpDataSource.Factory http = new DefaultHttpDataSource.Factory()
             .setAllowCrossProtocolRedirects(true).setConnectTimeoutMs(15000).setReadTimeoutMs(30000)
             .setUserAgent("StremioOrigin (Android; native)");
         DefaultRenderersFactory rf = new DefaultRenderersFactory(ctx).setEnableDecoderFallback(true)
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER);
-        ExoPlayer p = new ExoPlayer.Builder(ctx, rf).setMediaSourceFactory(new DefaultMediaSourceFactory(new DefaultDataSource.Factory(ctx, http))).build();
+        ExoPlayer.Builder b = new ExoPlayer.Builder(ctx, rf).setMediaSourceFactory(new DefaultMediaSourceFactory(new DefaultDataSource.Factory(ctx, http)));
+        // a preview buffers 10 s at most, not the default 50 s: it downloaded several MB at full speed the moment a card
+        // was rested on, and the posters of the rows being scrolled waited behind it (3x slower in the scroll test)
+        if (preview) b.setLoadControl(new DefaultLoadControl.Builder().setBufferDurationsMs(4000, 10000, 1500, 3000).build());
+        playerPreview = preview;
+        ExoPlayer p = b.build();
         p.setVideoSurfaceView(surface);
         p.addListener(new Player.Listener() {
             @Override public void onPlaybackStateChanged(int s) { if (s == Player.STATE_READY) { everReady = true; seeking = false; } refresh(); }
@@ -118,7 +125,10 @@ public final class SbPlayer {
     // ---- commands from C ----
     public static void load(String url, double startSec) {
         ui.post(() -> {
-            if (player == null) player = make();
+            String lu0 = url.toLowerCase();
+            boolean preview = lu0.contains("imdb-video.") || lu0.contains("media-imdb.com");
+            if (player != null && playerPreview != preview) { player.release(); player = null; } // (the other buffer size)
+            if (player == null) player = make(preview);
             everReady = firstFrame = seeking = hasError = audioOff = false; vw = vh = 0; fps = 0; textSel = -1;
             clip.setVisibility(View.INVISIBLE); subs.setCues(new ArrayList<>());
             synchronized (SbPlayer.class) { err = ""; hdr = ""; audioList = ""; textList = ""; flags |= 7; }

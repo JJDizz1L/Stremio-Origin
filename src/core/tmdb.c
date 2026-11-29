@@ -248,8 +248,10 @@ static int key_try(const char *raw, const char *src) {
   return TK_KEPT;
 }
 /* the key page's Save (server thread) */
+/* the phone page's answer: 1 kept, 0 refused by TMDB, -1 TMDB did not answer (a network or an ISP block, not the key) */
 static int key_from_phone(const char *raw) {
-  return key_try(raw, "") == TK_KEPT;
+  int r = key_try(raw, "");
+  return r == TK_KEPT ? 1 : r == TK_NET ? -1 : 0;
 }
 typedef struct {
   char k[420], src[8];

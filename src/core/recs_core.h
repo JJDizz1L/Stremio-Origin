@@ -131,7 +131,8 @@ int recs_interleave(const RecCand *const *lists, const int *n, int nlists, const
 #define RECS_PAGE_CARDS 20
 #define RECS_PAGE_MAX 64 /* most rows on a page */
 #define RECS_PAGE_IN 128 /* most candidate rows the page builder looks at */
-#define RECS_MAX_LANGS 3
+#define RECS_MAX_LANGS 8 /* languages chosen in Settings (an ordered list) */
+#define RECS_AUTO_LANGS 3 /* languages worked out from the history / audio / region when none is chosen */
 #define RECS_AGE_LIST (24 * 3600) /* max ages for the defs' caches */
 #define RECS_AGE_CHART (12 * 3600)
 #define RECS_AGE_SEED (7 * 24 * 3600) /* the caller uses this for the seed-details request */
@@ -211,14 +212,20 @@ typedef struct {
   int strong;
   float pick;
 } RecLang; /* "hi"; strong = full set of row kinds, else the weak set;
-            pick = the user chose it: 1 main, 0.6 second, 0 not chosen */
-/* explicitCsv: Settings > For You > Main and Second language ("hi,en", main first) or ""/NULL. regionCsv: the region's
+            pick = the user chose it, by place in the list: 1 first, 0.6 second, then less (recs_lang_pick); 0 not
+            chosen */
+/* the pick of the language at place k (0-based) of the chosen list: 1, 0.6, 0.5, 0.45 ... never under 0.3 */
+float recs_lang_pick(int k);
+/* explicitCsv: Settings > For You > Languages ("hi,ta,te,en", first = most) or ""/NULL. regionCsv: the region's
    languages ("hi,en"). audio: the default audio language as 2 letters ("en") or ""/NULL. Rules:
-     - explicit list non-empty: exactly those, in that order, all strong, at most 3; pick 1 for the first, 0.6 after
+     - explicit list non-empty: exactly those, in that order, all strong, at most RECS_MAX_LANGS; pick by place
+       (recs_lang_pick)
      - else strong = languages with >= 25% of the history (largest share first), then the audio language;
-       weak = the region's languages not already in; the order is strong..., then weak...; at most 3.
-   Weak languages get fewer row kinds: no "may have missed", no decade rows, fewer genre rows.
-   Returns the count (0..3) written to out. */
+       weak = the region's languages not already in; the order is strong..., then weak...; at most RECS_AUTO_LANGS.
+   Weak languages get fewer row kinds: no "may have missed", no decade rows, fewer genre rows. Chosen languages past
+   the second get a short set (new films, new series, best rated, one genre row of each kind) so many languages share
+   the page instead of each taking a full set.
+   Returns the count written to out. */
 int recs_langs_allowed(const char *explicitCsv, const char *regionCsv, const char *audio, const RecTaste *t,
                        RecLang out[RECS_MAX_LANGS]);
 /* a second language chosen while the main one is Automatic: added (or raised) with pick 0.6 and strong; when the list

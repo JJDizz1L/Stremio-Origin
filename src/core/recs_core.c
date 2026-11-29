@@ -62,8 +62,9 @@ int recs_parse(const cJSON *res, char kind, RecCand *out, int max) {
     if (!k)
       continue; /* a person, a collection */
     const char *poster = jstr(e, "poster_path"), *bd = jstr(e, "backdrop_path");
-    if (!poster[0] || !bd[0])
-      continue; /* no art: it would look broken on Home */
+    if (!poster[0])
+      continue; /* no poster: it would look broken on Home. (No backdrop is fine: the poster stands in for it, and the
+                   billboard leaves such a title out. Many Indian titles have a poster and no backdrop on TMDB.) */
     RecCand *c = &out[n];
     memset(c, 0, sizeof *c);
     c->tmdb = (int)jnum(e, "id");
@@ -624,14 +625,22 @@ static int csv_tok(const char **p, char out[4]) { /* next 2-3 letter code, lower
     }
   }
 }
-static int langs_add(RecLang *out, int n, const char *code, int strong) {
+float recs_lang_pick(int k) {
+  if (k <= 0)
+    return 1.0f;
+  if (k == 1)
+    return 0.6f;
+  float p = 0.6f - 0.05f * (float)k;
+  return p < 0.3f ? 0.3f : p;
+}
+static int langs_add(RecLang *out, int n, const char *code, int strong, int cap) {
   for (int i = 0; i < n; i++)
     if (!strcmp(out[i].code, code)) {
       if (strong)
         out[i].strong = 1;
       return n;
     }
-  if (n >= RECS_MAX_LANGS)
+  if (n >= cap)
     return n;
   snprintf(out[n].code, 4, "%s", code);
   out[n].strong = strong;
@@ -650,7 +659,7 @@ int recs_langs_add_pick(RecLang out[RECS_MAX_LANGS], int n, const char *code, fl
         out[i].pick = pick;
       return n;
     }
-  int at = n < RECS_MAX_LANGS ? n++ : -1;
+  int at = n < RECS_AUTO_LANGS ? n++ : -1; /* (added to an Automatic list: that list's size) */
   if (at < 0)
     for (int i = n - 1; i >= 0 && at < 0; i--)
       if (out[i].pick <= 0)
@@ -670,9 +679,9 @@ int recs_langs_allowed(const char *ex, const char *region, const char *audio, co
     const char *p = ex;
     while (csv_tok(&p, c)) {
       int k = n;
-      n = langs_add(out, n, c, 1);
+      n = langs_add(out, n, c, 1, RECS_MAX_LANGS);
       if (n > k)
-        out[k].pick = k == 0 ? 1.0f : 0.6f;
+        out[k].pick = recs_lang_pick(k);
     }
     if (n)
       return n;
@@ -687,18 +696,18 @@ int recs_langs_allowed(const char *ex, const char *region, const char *audio, co
       if (best < 0)
         break;
       used[best] = 1;
-      n = langs_add(out, n, t->lang[best], 1);
+      n = langs_add(out, n, t->lang[best], 1, RECS_AUTO_LANGS);
     }
   }
   if (audio) {
     const char *p = audio;
     if (csv_tok(&p, c))
-      n = langs_add(out, n, c, 1);
+      n = langs_add(out, n, c, 1, RECS_AUTO_LANGS);
   }
   if (region) {
     const char *p = region;
     while (csv_tok(&p, c))
-      n = langs_add(out, n, c, 0);
+      n = langs_add(out, n, c, 0, RECS_AUTO_LANGS);
   }
   return n;
 }
@@ -834,6 +843,18 @@ static const char *kname(char k) {
 }
 static const char *excl(const Bld *b) {
   return b->likesAnim ? "" : "&without_genres=16,10751,10762";
+}
+/* the least TMDB votes a language row asks for, from the non-English base. Smaller film industries get few votes on
+   TMDB: at Hindi's thresholds a Kannada or Marathi row came back with a handful of titles and was dropped (< 8). */
+static int vmin(const char *code, int base) {
+  static const char *const MID[] = { "ta", "te", "ml" }, *const SMALL[] = { "kn", "bn", "mr", "pa", "gu", "or" };
+  for (size_t i = 0; i < sizeof MID / sizeof MID[0]; i++)
+    if (!strcmp(code, MID[i]))
+      return base * 6 / 10 > 3 ? base * 6 / 10 : 3;
+  for (size_t i = 0; i < sizeof SMALL / sizeof SMALL[0]; i++)
+    if (!strcmp(code, SMALL[i]))
+      return base * 3 / 10 > 3 ? base * 3 / 10 : 3;
+  return base;
 }
 static double kshare(const RecTaste *t, char k) {
   double s = recs_taste_kind(t, k);
@@ -1175,7 +1196,10 @@ int recs_rows_build(const RecRowCtx *cx, RecRowDef *out, int max) {
     if (sh < L->pick)
       sh = L->pick; /* a chosen language ranks as if it were most of the history */
     int second = L->pick > 0 && L->pick < 1; /* the second language: a little less of everything */
-    int ngen = L->strong ? (second ? (cx->lowMem ? 2 : 3) : (cx->lowMem ? 3 : 4)) : (cx->lowMem ? 1 : 2);
+    int extra = L->pick > 0 && L->pick < 0.6f; /* chosen third or later: the short set (see recs_langs_allowed) */
+    int ngen = extra       ? 1
+               : L->strong ? (second ? (cx->lowMem ? 2 : 3) : (cx->lowMem ? 3 : 4))
+                           : (cx->lowMem ? 1 : 2);
     for (int kk = 0; kk < 2; kk++) {
       char kind = kk ? 't' : 'm';
       int usedTv[NLG], nu = 0, done = 0;
@@ -1193,7 +1217,7 @@ int recs_rows_build(const RecRowCtx *cx, RecRowDef *out, int max) {
         fmt_title(b, r->title, sizeof r->title, pat, lname);
         snprintf(r->path, sizeof r->path,
                  "/discover/%s?with_original_language=%s&with_genres=%d%s&sort_by=popularity.desc&vote_count.gte=%d",
-                 kname(kind), L->code, gid, excl(b), en ? 200 : 15);
+                 kname(kind), L->code, gid, excl(b), en ? 200 : vmin(L->code, 15));
         snprintf(r->key, sizeof r->key, "lg|%s|%c|%d|%d", L->code, kind, gid, b->likesAnim);
       }
     }
@@ -1201,15 +1225,15 @@ int recs_rows_build(const RecRowCtx *cx, RecRowDef *out, int max) {
       fmt_title(b, r->title, sizeof r->title, "The best-rated %s films", lname);
       snprintf(r->path, sizeof r->path,
                "/discover/movie?with_original_language=%s%s&sort_by=vote_average.desc&vote_count.gte=%d", L->code,
-               excl(b), en ? 3000 : 150);
+               excl(b), en ? 3000 : vmin(L->code, 150));
       snprintf(r->key, sizeof r->key, "ac|%s|%d", L->code, b->likesAnim);
     }
-    if (L->strong && (r = rd_new(b, RF_GEMS, 'm', 0, L->code, sh * 0.5 + 0.1, RECS_AGE_LIST))) {
+    if (L->strong && !extra && (r = rd_new(b, RF_GEMS, 'm', 0, L->code, sh * 0.5 + 0.1, RECS_AGE_LIST))) {
       fmt_title(b, r->title, sizeof r->title, "%s films you may have missed", lname);
       snprintf(
           r->path, sizeof r->path,
           "/discover/movie?with_original_language=%s%s&sort_by=vote_average.desc&vote_count.gte=%d&vote_count.lte=%d",
-          L->code, excl(b), en ? 300 : 30, en ? 1500 : 150);
+          L->code, excl(b), en ? 300 : vmin(L->code, 30), en ? 1500 : vmin(L->code, 150));
       snprintf(r->key, sizeof r->key, "gem|%s|%d", L->code, b->likesAnim);
     }
     if ((r = rd_new(b, RF_NEW, 'm', 0, L->code, sh * 0.6 + 0.25, RECS_AGE_LIST))) {
@@ -1237,7 +1261,7 @@ int recs_rows_build(const RecRowCtx *cx, RecRowDef *out, int max) {
         snprintf(
             r->path, sizeof r->path,
             "/discover/movie?with_original_language=%s%s&sort_by=popularity.desc&vote_count.gte=%d&primary_release_date.gte=%d-01-01&primary_release_date.lte=%d-12-31",
-            L->code, excl(b), en ? 300 : 20, dec, dec + 9);
+            L->code, excl(b), en ? 300 : vmin(L->code, 20), dec, dec + 9);
         snprintf(r->key, sizeof r->key, "dc|%s|%d|%d", L->code, dec, b->likesAnim);
       }
   }
@@ -1549,19 +1573,21 @@ int recs_rows_build_kind(const RecRowCtx *cx, char kind, const RecRowDef *home, 
       fmt_title(b, r->title, sizeof r->title, tv ? "New %s series" : "New %s films", lname);
     snprintf(key, sizeof key, tv ? "act|%s|%d" : "ac|%s|%d", L->code, b->likesAnim);
     snprintf(path, sizeof path, "/discover/%s?with_original_language=%s%s&sort_by=vote_average.desc&vote_count.gte=%d",
-             kn, L->code, excl(b), en ? (tv ? 1500 : 3000) : (tv ? 100 : 150));
+             kn, L->code, excl(b), en ? (tv ? 1500 : 3000) : vmin(L->code, tv ? 100 : 150));
     if ((r = kind_row(b, home, nHome, key, path, RF_ACCLAIM, kind, 0, L->code, sh * 0.7 + 0.1, RECS_AGE_LIST)))
       fmt_title(b, r->title, sizeof r->title, tv ? "The best-rated %s series" : "The best-rated %s films", lname);
-    if (L->strong) {
+    int extra = L->pick > 0 && L->pick < 0.6f; /* chosen third or later: the short set */
+    if (L->strong && !extra) {
       snprintf(key, sizeof key, tv ? "gemt|%s|%d" : "gem|%s|%d", L->code, b->likesAnim);
       snprintf(path, sizeof path,
                "/discover/%s?with_original_language=%s%s&sort_by=vote_average.desc&vote_count.gte=%d&vote_count.lte=%d",
-               kn, L->code, excl(b), en ? (tv ? 150 : 300) : (tv ? 20 : 30), en ? (tv ? 1000 : 1500) : 150);
+               kn, L->code, excl(b), en ? (tv ? 150 : 300) : vmin(L->code, tv ? 20 : 30),
+               en ? (tv ? 1000 : 1500) : vmin(L->code, 150));
       if ((r = kind_row(b, home, nHome, key, path, RF_GEMS, kind, 0, L->code, sh * 0.5 + 0.1, RECS_AGE_LIST)))
         fmt_title(b, r->title, sizeof r->title, tv ? "%s series you may have missed" : "%s films you may have missed",
                   lname);
     }
-    int ngen = L->strong ? (second ? (low ? 2 : 3) : (low ? 3 : 4)) : (low ? 1 : 2), done = 0;
+    int ngen = extra ? 1 : L->strong ? (second ? (low ? 2 : 3) : (low ? 3 : 4)) : (low ? 1 : 2), done = 0;
     double gtop = ngn && gw[0] > 0 ? gw[0] : 1;
     for (int q = 0; q < ngn && done < ngen; q++) {
       const char *pat = NULL;
@@ -1573,7 +1599,7 @@ int recs_rows_build_kind(const RecRowCtx *cx, char kind, const RecRowDef *home, 
       snprintf(key, sizeof key, "lg|%s|%c|%d|%d", L->code, kind, gid[q], b->likesAnim);
       snprintf(path, sizeof path,
                "/discover/%s?with_original_language=%s&with_genres=%d%s&sort_by=popularity.desc&vote_count.gte=%d", kn,
-               L->code, gid[q], excl(b), en ? 200 : 15);
+               L->code, gid[q], excl(b), en ? 200 : vmin(L->code, 15));
       done++; /* (a row Home has still counts: the next genre is not pulled in to replace it) */
       if ((r = kind_row(b, home, nHome, key, path, RF_LANG_GENRE, kind, 0, L->code, sh * (gw[q] / gtop) * kfit + 0.2,
                         RECS_AGE_LIST)))
@@ -1668,7 +1694,7 @@ int recs_rows_build_kind(const RecRowCtx *cx, char kind, const RecRowDef *home, 
       snprintf(
           path, sizeof path,
           "/discover/%s?with_original_language=%s%s&sort_by=popularity.desc&vote_count.gte=%d&%s.gte=%d-01-01&%s.lte=%d-12-31",
-          kn, L->code, excl(b), en ? 300 : 20, df, dec, df, dec + 9);
+          kn, L->code, excl(b), en ? 300 : vmin(L->code, 20), df, dec, df, dec + 9);
       if ((r = kind_row(b, home, nHome, key, path, RF_DECADE, kind, 0, L->code,
                         sh * 0.5 + 0.1 - (dec == 1990 ? 0.05 : 0), RECS_AGE_LIST))) {
         const char *pat = tv ? (dec == 2000 ? "%s series from the 2000s" : "%s series from the 1990s")
@@ -2044,13 +2070,15 @@ int recs_page_build(const RecPageCtx *cx, const RecRowIn *in, int nin, RecPage *
       if (placed)
         continue;
     }
-    if (npool) { /* a chosen language with no row lately takes this slot (main within 3 rows, second within 5) */
+    if (npool) { /* a chosen language with no row lately takes this slot: the main one within 3 rows, the second within
+                    5, the third within 8, then 10, 12 ... so with four languages chosen each has a row in the first 12 */
       int forced = -1;
-      for (int l = 0; l < cx->nlangs && forced < 0; l++) {
+      for (int l = 0, rank = 0; l < cx->nlangs && forced < 0; l++) {
         const RecLang *L = &cx->langs[l];
         if (L->pick <= 0)
           continue;
-        int win = L->pick >= 1 ? 3 : 5, seen = 0;
+        int win = rank == 0 ? 3 : rank == 1 ? 5 : 4 + 2 * rank, seen = 0;
+        rank++;
         for (int k = 0; k < win && k < pg->n && !seen; k++)
           seen = !strcmp(in[pg->rows[pg->n - 1 - k].in].def->lang, L->code);
         if (seen || pg->n < 1)

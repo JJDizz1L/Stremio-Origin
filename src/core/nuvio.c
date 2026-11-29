@@ -266,7 +266,11 @@ const char *nv_email(void) {
   return js_str(store_node("nvUser"), "email", "");
 }
 static int syncGen = 1; /* moves with the profile: anything still out for the old one is dropped */
-static const char *const SCOPED[] = { "addons", "lib", "streams", "recsDismissed", "cwDismissed", "nvLastSync" };
+static const char *const SCOPED[] = { "addons",    "lib",       "streams",   "recsDismissed", "cwDismissed",
+                                      "nvLastSync", "recsLang1", "recsLang2", "recsLang3",     "recsLang4",
+                                      "recsLang5",  "recsLang6", "recsLang7", "recsLang8" };
+/* (For You's languages are each profile's own: one watches Hindi and Malayalam, another Tamil. The ones chosen before
+   this stay with the profile that was in use; the others start on Automatic. The region stays the TV's) */
 #define NSCOPED ((int)(sizeof SCOPED / sizeof *SCOPED))
 void nv_scope(int index, char *out, size_t cap) { /* the file names of a profile's own data */
   char o[96];
@@ -285,7 +289,8 @@ void nv_logout(void) {
   for (unsigned i = 0; i < sizeof k / sizeof *k; i++)
     store_remove(k[i]);
   for (int i = 0; i < NSCOPED; i++)
-    store_remove(SCOPED[i]);
+    if (strncmp(SCOPED[i], "recsLang", 8))
+      store_remove(SCOPED[i]); /* (the languages in use stay: a preference of the TV's too, not the account's data) */
   syncGen++;
   store_scope_forget("nv-");
   store_flush();

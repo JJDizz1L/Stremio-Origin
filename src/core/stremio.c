@@ -1081,6 +1081,9 @@ const char *sb_bg_mid(const Item *it, char *buf, size_t cap) {
     const char *k[] = { "/background/small/", "/background/large/" };
     for (int i = 0; i < 2; i++)
       replace_in(buf, cap, k[i], "/background/medium/");
+    replace_in(buf, cap, "//images.metahub.space/background/medium/", "//live.metahub.space/background/medium/");
+    /* (images.metahub's "medium" is 1920x1080 at about 1 MB; live.metahub's is 1280x720 at about 120 KB, the size of
+       TMDB's w1280. Every card's sharp picture was a 1 MB download and a full-HD decode on the TV) */
   } else if (find_in(buf, "image.tmdb.org/t/p/"))
     replace_in(buf, cap, "/t/p/original/", "/t/p/w1280/");
   return buf;
@@ -1106,9 +1109,12 @@ const char *sb_bg_large(const Item *it, char *buf, size_t cap) {
   return buf;
 }
 const char *sb_logo_of(const Item *it, char *buf, size_t cap) {
-  if (it->logo[0])
+  if (it->logo[0]) {
     copy_str(buf, cap, it->logo);
-  else if (sb_is_imdb(it->id))
+    if (find_in(buf, "image.tmdb.org/t/p/"))
+      replace_in(buf, cap, "/t/p/original/", "/t/p/w500/"); /* (an addon's TMDB logo at "original" can be a 4000 px
+                                                                PNG of 8-12 MB; a logo is drawn at most 520 px wide) */
+  } else if (sb_is_imdb(it->id))
     snprintf(buf, cap, "https://images.metahub.space/logo/medium/%s/img", it->id);
   else
     buf[0] = 0;

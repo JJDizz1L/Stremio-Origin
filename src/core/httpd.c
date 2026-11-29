@@ -60,6 +60,8 @@ static const char *PK[] = {
   "Checking\xe2\x80\xa6",
   "Saved. You can close this page.",
   "TMDB didn\xe2\x80\x99t accept this key.",
+  ("TMDB didn\xe2\x80\x99t answer the TV. Its internet provider may block TMDB: try again in a moment, or set Private "
+   "DNS to dns.google in the TV\xe2\x80\x99s network settings."),
   "Ratings and reviews",
   "Ratings and reviews from Trakt",
   "Paste your Trakt Client ID. To get one:",
@@ -263,6 +265,9 @@ static void tmdb_page(Buf *b) {
       ";var x=new XMLHttpRequest();"
       "x.open(\"GET\",location.pathname+\"/set?key=\"+encodeURIComponent(k.value.trim()));x.onload=function(){s.textContent=x.status===204?");
   js(b, pt("Saved. You can close this page."));
+  b_s(b, ":x.status===503?");
+  js(b, pt("TMDB didn\xe2\x80\x99t answer the TV. Its internet provider may block TMDB: try again in a moment, or set "
+           "Private DNS to dns.google in the TV\xe2\x80\x99s network settings."));
   b_s(b, ":");
   js(b, pt("TMDB didn\xe2\x80\x99t accept this key."));
   b_s(b, ";};"
@@ -571,7 +576,8 @@ static void handle(int fd) {
     pthread_mutex_lock(&mu);
     int (*fn)(const char *) = rest[1] == 't' && rest[2] == 'm' ? keyFn : traktFn;
     pthread_mutex_unlock(&mu);
-    reply(fd, fn && fn(key) ? 204 : 400, NULL, NULL, 0);
+    int r = fn ? fn(key) : 0;
+    reply(fd, r > 0 ? 204 : r < 0 ? 503 : 400, NULL, NULL, 0); /* (503: the key was not the problem) */
     return;
   }
   if (!strcmp(rest, "/q")) {

@@ -133,11 +133,44 @@ const char *recs_region(void) {
     snprintf(cc, sizeof cc, "US");
   return cc;
 }
+/* the chosen languages, in order: recsLang1 (main), recsLang2 (second), then recsLang3 .. recsLang8. One key each, so
+   an older build still reads the first two and ignores the rest */
+void recs_lang_key(int slot, char *out, size_t cap) {
+  snprintf(out, cap, "recsLang%d", slot + 1);
+}
 void recs_set_region(const char *cc) {
   store_set("recsRegion", cc ? cc : "");
-  store_set("recsLang1", "");
-  store_set("recsLang2", "");
+  for (int i = 0; i < RECS_MAX_LANGS; i++) {
+    char k[16];
+    recs_lang_key(i, k, sizeof k);
+    store_set(k, "");
+  }
   recs_refresh();
+}
+/* after slot `slot` was set to v: no language twice (another slot holding v is emptied), and no gap from the third
+   slot on (the later ones move up). The first two stay where they are: main and second keep their own rows. */
+void recs_langs_tidy(int slot, const char *v) {
+  char k[16];
+  if (v && v[0])
+    for (int i = 0; i < RECS_MAX_LANGS; i++) {
+      if (i == slot)
+        continue;
+      recs_lang_key(i, k, sizeof k);
+      if (!strcmp(store_get(k, ""), v))
+        store_set(k, "");
+    }
+  char keep[RECS_MAX_LANGS][4];
+  int n = 0;
+  for (int i = 2; i < RECS_MAX_LANGS; i++) {
+    recs_lang_key(i, k, sizeof k);
+    const char *c = store_get(k, "");
+    if (c[0])
+      snprintf(keep[n++], 4, "%.3s", c);
+  }
+  for (int i = 2; i < RECS_MAX_LANGS; i++) {
+    recs_lang_key(i, k, sizeof k);
+    store_set(k, i - 2 < n ? keep[i - 2] : "");
+  }
 }
 static const char *region_langs(const char *cc) {
   for (int i = 0; i < NREG; i++)
@@ -173,17 +206,33 @@ void recs_langs_migrate(void) {
   }
   store_remove("recsLangs");
 }
-/* "main,second" as chosen; main "" = Automatic (the second, if any, is added to the automatic ones) */
+/* "main,second,third..." as chosen; main "" = Automatic (the second, if any, is added to the automatic ones, and the
+   rest are not used) */
 static void chosen_langs(char *out, size_t cap) {
-  const char *a = store_get("recsLang1", ""), *b = store_get("recsLang2", "");
-  if (!a[0]) {
-    snprintf(out, cap, "%s", "");
+  out[0] = 0;
+  if (!store_get("recsLang1", "")[0])
     return;
+  size_t o = 0;
+  for (int i = 0; i < RECS_MAX_LANGS; i++) {
+    char k[16];
+    recs_lang_key(i, k, sizeof k);
+    const char *c = store_get(k, "");
+    if (!c[0] || strlen(c) > 3)
+      continue;
+    char pad[6];
+    snprintf(pad, sizeof pad, ",%s,", c);
+    char seen[64];
+    snprintf(seen, sizeof seen, ",%s,", out);
+    if (strstr(seen, pad))
+      continue; /* (twice: once) */
+    int w = snprintf(out + o, cap - o, "%s%s", o ? "," : "", c);
+    if (w < 0 || (size_t)w >= cap - o)
+      break;
+    o += (size_t)w;
   }
-  snprintf(out, cap, "%.3s%s%.3s", a, b[0] && strcmp(a, b) ? "," : "", b[0] && strcmp(a, b) ? b : "");
 }
 const char *recs_langs(void) {
-  static char l[16];
+  static char l[48];
   chosen_langs(l, sizeof l);
   return l[0] ? l : region_langs(recs_region());
 }
@@ -218,8 +267,15 @@ static unsigned fnv(const char *s) {
 static unsigned settings_sig(char *buf, size_t cap) {
   char au[4];
   audio_code(au);
+  char ch[48];
+  chosen_langs(ch, sizeof ch);
   snprintf(buf, cap, "%s|%s,%s|%s|%s|%d|%d|%s", recs_region(), store_get("recsLang1", ""), store_get("recsLang2", ""),
            au, store_get("enableDefaultAudioTrack", "true"), recs_hide_cinema(), recs_on(), i18n_lang());
+  if (strchr(ch, ',') && strchr(strchr(ch, ',') + 1, ',')) {
+    size_t l = strlen(buf);
+    snprintf(buf + l, cap - l, "|L%s", ch);
+  } /* a third language or more: part of the page (with one or two, the signature stays as it was, so a saved page
+       still fits) */
   if (acct_is_nuvio() && nv_profile_current()) {
     size_t l = strlen(buf);
     char s[160];
@@ -538,6 +594,9 @@ typedef struct {
 } Page;
 enum { CF_LOVE = 1, CF_HIDE = 2, CF_NOID = 4 };
 #define PG_MAGIC 0x31475052u /* "RPG1" */
+/* in h.ver: built by a run whose TMDB requests partly failed (an ISP block, a timeout). Shown, but asked again soon
+   instead of trusted for RESULT_AGE. Builds before this flag read such a file as no page, which is safe. */
+#define PG_SHAKY 0x100u
 #define PG_CARDS (BILL + RECS_PAGE_MAX * RECS_PAGE_CARDS)
 #define NPG                                                                                                 \
   4 /* pages: 0 Home, 1 Shows ('t'), 2 Movies ('m'), 3 Anime (reserved: empty until the Anime tab feeds it) \
@@ -622,6 +681,42 @@ static void page_save_cur(void) {
   for (int i = 0; i < NPG_SAVED; i++)
     page_save_pg(i);
 }
+static int page_vis(const Page *p) {
+  int n = 0;
+  for (int k = 0; k < p->h.ncards; k++)
+    n += vis(&p->cards[k]);
+  return n;
+}
+/* Makes p the live page pg, unless the run that built it lost TMDB requests (tfail) and p is worse than the live page
+   built for the same settings: fewer rows, or under half its visible cards. Then the live page stays (p is freed) and
+   is marked shaky, so it is asked again in minutes. A run that failed partly and still beat the old page goes out
+   marked shaky. Without this, one run during an ISP block or an outage replaced Home's picks with a near-empty page
+   and the 12 h freshness check kept it. Returns 1 when p went out. */
+static int page_publish(int pg, Page *p, int tfail) {
+  if (tfail)
+    p->h.ver |= PG_SHAKY;
+  pthread_mutex_lock(&mu);
+  Page *old = pgs[pg];
+  int keep = tfail && old && old->h.sig == p->h.sig &&
+             (p->h.nrows < old->h.nrows || 2 * page_vis(p) < page_vis(old));
+  if (keep) {
+    old->h.ver |= PG_SHAKY;
+    pthread_mutex_unlock(&mu);
+    fprintf(stderr, "[recs] page %d: kept the old page (%d rows), the new one had %d rows and %d failed requests\n",
+            pg, old->h.nrows, p->h.nrows, tfail);
+    free(p);
+    return 0;
+  }
+  pgs[pg] = p;
+  pgAt[pg] = (long)time(NULL);
+  pthread_mutex_unlock(&mu);
+  free(old);
+  return 1;
+}
+/* the live page pg is missing, shaky, or older than RESULT_AGE (under mu) */
+static int page_stale(int pg) {
+  return !pgs[pg] || (pgs[pg]->h.ver & PG_SHAKY) || time(NULL) - pgAt[pg] >= RESULT_AGE;
+}
 /* a Shows / Movies page also depends on the "Anime tab" switch (anime is left out of them) */
 static unsigned kind_sig(unsigned sig, int pg, int noAnime) {
   return sig ^ ((unsigned)pg * 0x9e3779b1u) ^ (noAnime ? 0x85ebca6bu : 0) ^
@@ -637,7 +732,7 @@ static Page *page_load(int pg, unsigned sig, long maxAge) {
   Page *p = NULL;
   int mem = plat_mem_total_mb();
   int rowLimit = pg != RECS_PG_HOME && mem > 0 && mem <= 1200 ? 20 : RECS_PAGE_MAX;
-  if (fread(&h, sizeof h, 1, f) != 1 || h.magic != PG_MAGIC || h.ver != 1 || h.sig != sig || h.nrows < 0 ||
+  if (fread(&h, sizeof h, 1, f) != 1 || h.magic != PG_MAGIC || (h.ver & ~PG_SHAKY) != 1 || h.sig != sig || h.nrows < 0 ||
       h.nrows > rowLimit || h.ncards < 0 || h.ncards > PG_CARDS || h.nbill < 0 || h.nbill > h.ncards || h.blobLen < 2 ||
       h.blobLen > (8u << 20) || h.at > (long long)time(NULL) + 86400 || (long long)time(NULL) - h.at > maxAge)
     goto out;
@@ -838,7 +933,10 @@ static void inflate(Item *it, const Page *p, const PCard *c) {
   snprintf(it->type, sizeof it->type, "%s", c->kind ? "series" : "movie");
   snprintf(it->name, sizeof it->name, "%s", p->blob + c->title);
   snprintf(it->poster, sizeof it->poster, IMG_P "%s", p->blob + c->poster);
-  snprintf(it->background, sizeof it->background, IMG_B "%s", p->blob + c->backdrop);
+  if (p->blob[c->backdrop])
+    snprintf(it->background, sizeof it->background, IMG_B "%s", p->blob + c->backdrop);
+  else
+    snprintf(it->background, sizeof it->background, IMG_P "%s", p->blob + c->poster); /* (no backdrop on TMDB) */
   snprintf(it->description, sizeof it->description, "%s", p->blob + c->overview);
   if (strlen(c->date) >= 4)
     snprintf(it->metaLine, sizeof it->metaLine, "%.4s", c->date); /* (epName stays empty on a card) */
@@ -1075,7 +1173,7 @@ typedef struct {
   GSeed seeds[RECS_MAX_SEEDS];
 } RunCfg;
 static struct {
-  int requests, cached, fails, netfail;
+  int requests, cached, fails, netfail, tfail; /* tfail: no answer, 429 or 5xx (a 404 is an answer) */
 } st;
 typedef struct {
   const char *path, *key;
@@ -1125,6 +1223,7 @@ static int fetch(unsigned G, const Req *rq, int n, Got got, void *ud, int low) {
         got(m->tag, 200, m->body, m->len, ud);
       } else {
         st.fails++;
+        st.tfail += m->status == 0 || m->status == 429 || m->status >= 500;
         st.netfail = m->status == 0 ? st.netfail + 1 : 0;
         got(m->tag, m->status, NULL, 0, ud);
         if (st.netfail >= 6)
@@ -1423,6 +1522,23 @@ static int row_on_home(const RecRowDef *d, const RecRowDef *home, int nh) {
       return 1;
   return 0;
 }
+/* the billboard is the first BILL picks, and it is drawn on the backdrop: titles without one (kept since posters alone
+   are enough for a card) move behind the billboard's places, the rest keep their order */
+static void bill_backdrops(RecCand *picks, int np) {
+  int lim = np < BILL ? np : BILL;
+  for (int i = 0; i < lim; i++) {
+    if (picks[i].backdrop[0])
+      continue;
+    int j = i + 1;
+    while (j < np && !picks[j].backdrop[0])
+      j++;
+    if (j >= np)
+      break; /* (fewer titles with a backdrop than places: the billboard is shorter) */
+    RecCand t = picks[j];
+    memmove(&picks[i + 1], &picks[i], sizeof *picks * (size_t)(j - i));
+    picks[i] = t;
+  }
+}
 /* returns 1 when the page went out */
 static int kind_page(const KIn *K, int pg) {
   const char kind = PG_KIND[pg];
@@ -1521,6 +1637,7 @@ static int kind_page(const KIn *K, int pg) {
     np = rc[tpd] ? recs_filter(rc[tpd], rn[tpd], &P2, picks, 60) : 0;
   else if (K->nx)
     np = recs_top_picks(K->D, K->nx, K->taste, &P2, 28, picks, 60);
+  bill_backdrops(picks, np);
   for (int d = 0; d < nd; d++) {
     RecRowIn *r = &in[d];
     r->def = &defs[d];
@@ -1612,12 +1729,10 @@ static int kind_page(const KIn *K, int pg) {
       goto out;
     }
     rows = p->h.nrows;
-    pthread_mutex_lock(&mu);
-    Page *old = pgs[pg];
-    pgs[pg] = p;
-    pgAt[pg] = (long)time(NULL);
-    pthread_mutex_unlock(&mu);
-    free(old);
+    if (!page_publish(pg, p, st.tfail)) {
+      why = "the old page kept";
+      goto out;
+    }
     ver_bump();
     ok = 1;
   }
@@ -1804,6 +1919,7 @@ static int run(RunCfg *c) {
   P.today = c->today;
   P.minMovieAge = c->hideCinema ? 30 : 0;
   np = nx ? recs_top_picks(D, nx, taste, &P, 28, picks, 60) : 0;
+  bill_backdrops(picks, np);
   for (int d = 0; d < nd; d++) {
     RecRowIn *r = &in[d];
     r->def = &rs.defs[d];
@@ -1898,17 +2014,14 @@ static int run(RunCfg *c) {
     }
     kb = (int)((sizeof(Page) + page_bytes(pg) + 2 * (size_t)pg->ixn + 1023) / 1024);
     rows = pg->h.nrows;
-    pthread_mutex_lock(&mu);
-    Page *old = pgs[0];
-    pgs[0] = pg;
-    pgAt[0] = (long)time(NULL);
-    pthread_mutex_unlock(&mu);
-    free(old);
-    ver_bump();
-    ok = 1;
+    if (page_publish(0, pg, st.tfail)) {
+      ver_bump();
+      ok = 1;
+    } /* (the old Home page kept: the run goes on, the Shows and Movies pages get the same check) */
   }
   id_save();
-  page_save_pg(0);
+  if (ok)
+    page_save_pg(0);
   if (dumpOn())
     page_dump(0);
   /* phase 2: the Shows and Movies pages (own lists, same 3-at-a-time lane, mostly cached) */
@@ -1947,8 +2060,9 @@ out:
     why = "network unreachable";
   fprintf(
       stderr,
-      "[recs] %s: seeds %d, candidate rows %d, rows on page %d, requests %d, cached %d, failed %d, ids missing %d, page %d KB, worker %lld ms cpu / %lld ms wall%s%s\n",
-      ok ? "ready" : "kept the old page", nx, nd, rows, st.requests, st.cached, st.fails, missing, kb, cpu_ms() - cpu0,
+      "[recs] %s: seeds %d, candidate rows %d, rows on page %d, requests %d, cached %d, failed %d (unanswered %d), ids missing %d, page %d KB, worker %lld ms cpu / %lld ms wall%s%s\n",
+      ok ? "ready" : "kept the old page", nx, nd, rows, st.requests, st.cached, st.fails, st.tfail, missing, kb,
+      cpu_ms() - cpu0,
       (us_now() - w0) / 1000, why[0] ? ": " : "", why);
   for (int d = 0; d < RECS_PAGE_IN; d++) {
     if (rs.rc)
@@ -2349,6 +2463,12 @@ void recs_status(char *out, size_t cap) {
     snprintf(out, cap, "%s", T("Off: Home shows your addons' rows only"));
     return;
   }
+  if (net_host_blocked() == 2) {
+    snprintf(out, cap, "%s",
+             T("TMDB can't be reached on this network (your provider may block it). Set Private DNS to dns.google in "
+               "the TV's network settings"));
+    return;
+  }
   if (phase == 1 || (phase == 2 && !__atomic_load_n(&wquiet, __ATOMIC_ACQUIRE))) {
     snprintf(out, cap, "%s", T("On. Getting your picks from TMDB..."));
     return;
@@ -2435,8 +2555,14 @@ void recs_tick(void) {
   } /* off: Home loses the rows, the page stays in memory */
   if (phase == 2 && !__atomic_load_n(&wbusy, __ATOMIC_ACQUIRE)) {
     phase = 0;
-    if (!force)
-      startAt = now + (__atomic_load_n(&wlastOk, __ATOMIC_ACQUIRE) ? RESULT_AGE : 300);
+    if (!force) {
+      int shaky = 0;
+      pthread_mutex_lock(&mu);
+      for (int pg = 0; pg < NPG_SAVED; pg++)
+        shaky |= pgs[pg] && (pgs[pg]->h.ver & PG_SHAKY);
+      pthread_mutex_unlock(&mu);
+      startAt = now + (__atomic_load_n(&wlastOk, __ATOMIC_ACQUIRE) && !shaky ? RESULT_AGE : 300);
+    }
   }
   if (!on) {
     if (phase == 2)
@@ -2487,12 +2613,11 @@ void recs_tick(void) {
     if (now < startAt || !app_splash_done || app_idle() < 0.5f || loaded < 2 || migState != 2)
       return;
     pthread_mutex_lock(&mu);
-    long at = pgAt[0];
-    int kindsFresh = 1;
-    for (int pg = 1; pg < NPG_SAVED; pg++)
-      kindsFresh &= pgs[pg] && time(NULL) - pgAt[pg] < RESULT_AGE;
+    int fresh = 1;
+    for (int pg = 0; pg < NPG_SAVED; pg++)
+      fresh &= !page_stale(pg); /* (a shaky page is not fresh: see page_publish) */
     pthread_mutex_unlock(&mu);
-    if (!force && at && time(NULL) - at < RESULT_AGE && kindsFresh) {
+    if (!force && fresh) {
       startAt = now + 600;
       return;
     } /* fresh enough */

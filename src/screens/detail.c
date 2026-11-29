@@ -1210,8 +1210,12 @@ static void logo_pick(void) {
     snprintf(D.logoUrl, sizeof D.logoUrl, "%s", l);
   else if (!l && !D.logoUrl[0]) {
     const char *lg = js_str(D.meta, "logo", NULL);
-    if (lg)
-      snprintf(D.logoUrl, sizeof D.logoUrl, "%s", lg);
+    if (lg) {
+      Item li;
+      memset(&li, 0, sizeof li);
+      snprintf(li.logo, sizeof li.logo, "%s", lg);
+      sb_logo_of(&li, D.logoUrl, sizeof D.logoUrl); /* (a TMDB "original" logo: the 500 px one) */
+    }
   }
 }
 static void render(void) {

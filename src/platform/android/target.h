@@ -20,6 +20,11 @@
 #define SB_CACHE_MB 400
 #define SB_IMG_BUDGET_MB 96
 #define SB_TEX_COMPRESS 1 /* pictures kept as ETC1/ETC2 textures where the GPU takes them (ui/etc.c) */
+#define SB_VTX_CLIENT_ARRAYS                                                                                           \
+  1 /* vertices from memory, no buffer object: Mali's driver copied the whole buffer for every batch written into one  \
+       still in use (a TCL with a Mali-G57: 16 fps scrolling, 50-60 ms a frame waiting in the draw calls, a driver    \
+       thread at 60-75% of a core in memcpy; with this, 56-61 fps and about 1 ms). As webOS and Tizen. SB_VBO=1 goes   \
+       back to the buffer */
 #define SB_PLAT_INSTALLER 1 /* plat_install_start / plat_install_poll: the system's package installer */
 #define SB_CRASH_TO_SYSTEM 1 /* a crash is logged, then handed to the system, which writes its own report */
 #define SB_BEST_ON_BY_DEFAULT 1 /* the best stream is chosen automatically until switched off */

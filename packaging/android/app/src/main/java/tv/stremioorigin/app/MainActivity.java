@@ -62,6 +62,7 @@ public class MainActivity extends SDLActivity {
     @Override protected void onCreate(Bundle saved) {
         self = this;
         prepareEnvironment(getIntent());
+        pickDrawSize(this, getIntent()); // (before SDL makes its surface)
         super.onCreate(saved);
         if (mBrokenLibraries || mLayout == null) return;
         if (touch) {
@@ -79,6 +80,24 @@ public class MainActivity extends SDLActivity {
         SbPlayer.attach(this, box);            // the video frame and the subtitle view, under SDL's layout
         box.addView(mLayout, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         setContentView(box);
+    }
+
+    // the drawing's largest size: 1080p; SB_RES=720 (the launch intent, for testing) draws at 1280x720 and lets the TV's
+    // scaler stretch it, films keeping their own surface at full size. (Not the default: the slow frames on a 2 GB TV
+    // were the driver copying the vertex buffer, not the pixels - see SB_VTX_CLIENT_ARRAYS in target.h)
+    static int maxW = 1920, maxH = 1080;
+    static void pickDrawSize(Context c, Intent in) {
+        String res = in != null ? in.getStringExtra("SB_RES") : null;
+        long totalMb = 0;
+        try {
+            android.app.ActivityManager am = (android.app.ActivityManager) c.getSystemService(Context.ACTIVITY_SERVICE);
+            android.app.ActivityManager.MemoryInfo mi = new android.app.ActivityManager.MemoryInfo();
+            am.getMemoryInfo(mi);
+            totalMb = mi.totalMem / (1024 * 1024);
+        } catch (Exception e) { /* unknown: full size */ }
+        boolean light = "720".equals(res);
+        if (light) { maxW = 1280; maxH = 720; }
+        Log.i("StremioOrigin", "drawing at most " + maxW + "x" + maxH + " (" + totalMb + " MB)");
     }
 
     static class TvSurface extends SDLSurface {
@@ -102,7 +121,7 @@ public class MainActivity extends SDLActivity {
         @Override protected void onSizeChanged(int w, int h, int oldw, int oldh) {
             super.onSizeChanged(w, h, oldw, oldh);
             if (w <= 0 || h <= 0) return;
-            double scale = Math.min(1920.0 / w, 1080.0 / h);
+            double scale = Math.min((double) maxW / w, (double) maxH / h);
             int fw = scale < 1 ? Math.max(1, (int)Math.round(w * scale)) : 0;
             int fh = scale < 1 ? Math.max(1, (int)Math.round(h * scale)) : 0;
             if (fw == fixedW && fh == fixedH) return;

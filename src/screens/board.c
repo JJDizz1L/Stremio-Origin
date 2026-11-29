@@ -24,6 +24,7 @@
 #include "core/store.h"
 #include "core/colstore.h"
 #include "core/httpd.h"
+#include "core/net.h"
 #include "core/recs.h"
 #include "core/recs_core.h"
 #include "core/json.h"
@@ -1077,10 +1078,11 @@ static void build_catalog_rows(Board *b, int disc, int keep) {
 /* Restore by row title because adding or removing Continue Watching shifts all later rows. */
 static void load_catalog_rows(Board *b, int disc, int keep) {
   static char titles[MAXROWS][96];
-  int cols[MAXROWS], n = b->n, focused = b->rowIdx;
+  int cols[MAXROWS], n = b->n, focused = b->rowIdx, hadRecs = 0;
   char first[64] = "";
   for (int i = 0; i < n; i++) {
     Row *r = &b->rows[i];
+    hadRecs |= r->recsIdx >= 0;
     snprintf(titles[i], sizeof titles[i], "%s", r->title);
     cols[i] = r->col;
     if (r->items.n && !strcmp(r->title, "Continue Watching"))
@@ -1111,6 +1113,17 @@ static void load_catalog_rows(Board *b, int disc, int keep) {
     tween_set(&r->off, r->col * step_of(r));
     tween_set(&r->pos, (float)r->col);
   }
+  if (!hadRecs && focused == 0 && b->kind == 0) {
+    int nowRecs = 0;
+    for (int j = 0; j < b->n; j++)
+      nowRecs |= b->rows[j].recsIdx >= 0;
+    if (nowRecs) {
+      int top = first_visible_row(b, 0, 1);
+      b->rowIdx = top >= 0 ? top : 0;
+    }
+  } /* For You's page came after Home was built and the focus had not left the top: the new rows go on top and the
+       focus stays there. (Following the old first row's title took the focus below all 36 of them: Home looked as if
+       it had no picks at all, and they were never loaded) */
 }
 /* ---- the spotlight's own picks: this year's new films and the trending series, alternating (not the first row again)
  * ---- */
@@ -1353,11 +1366,14 @@ static void logos_ahead(Board *b, int force) {
     if (lu[0])
       img_prefetch_pri(lu, 520, 175);
   }
-  for (int ri = b->rowIdx - 1; ri <= b->rowIdx + 2; ri++) {
+  /* the focused row: the card and a few either side; the rows next to it: the card a move up or down lands on and the
+     next. (It was 11 cards in 4 rows: up to 44 big logos, 300-500 KB PNGs each from metahub, asked at every move,
+     ahead of the posters being looked at) */
+  for (int ri = b->rowIdx - 1; ri <= b->rowIdx + 1; ri++) {
     if (ri < 0 || ri >= b->n || b->rows[ri].hidden)
       continue;
     Row *r = &b->rows[ri];
-    for (int c = r->col - 2; c <= r->col + 8; c++) {
+    int lo = ri == b->rowIdx ? r->col - 1 : r->col, hi = ri == b->rowIdx ? r->col + 3 : r->col + 1;    for (int c = lo; c <= hi; c++) {
       if (c < 0 || c >= r->items.n)
         continue;
       logo_src(&r->items.items[c], lu, sizeof lu);
@@ -1777,7 +1793,9 @@ static float bill_btn_w(int play) {
 static int bill_hi(void) {
   static int v = -1;
   if (v < 0)
-    v = plat_mem_total_mb() >= 1500;
+    v = plat_mem_total_mb() > 2560; /* (was 1500: a 2 GB TV fetched TMDB's "original" backdrops, often 4K and 8-12 MB,
+                                       that timed out on a slow line and took a decoder for a 4K JPEG while the rows'
+                                       posters waited; the 1280 px one is a tenth of it) */
   return v;
 }
 static const char *bill_src(const Item *it, char *bu, size_t cap) {
@@ -1920,13 +1938,29 @@ static void cine_details(Board *b, float x, float y, int rtl) {
 }
 #define CROP_LOGO_W 260
 #define CROP_LOGO_H 88
+/* a poster card's logo (drawn 260 px wide): metahub's small one (299 px, 60-90 KB, from live.metahub: images.metahub's
+   "small" is the 140-170 KB medium) and TMDB's 300 px one, not the 780 px / 300-500 KB PNG the open card needs */
+static void url_swap(char *s, size_t cap, const char *from, const char *to) { /* the first `from` becomes `to` */
+  char *p = strstr(s, from);
+  size_t lf = strlen(from), lt = strlen(to), ls = strlen(s);
+  if (!p || ls - lf + lt + 1 > cap)
+    return;
+  memmove(p + lt, p + lf, ls - (size_t)(p - s) - lf + 1);
+  memcpy(p, to, lt);
+}
+static void card_logo_src(const Item *it, char *out, size_t cap) {
+  logo_src(it, out, cap);
+  url_swap(out, cap, "//images.metahub.space/logo/", "//live.metahub.space/logo/");
+  url_swap(out, cap, "metahub.space/logo/medium/", "metahub.space/logo/small/");
+  url_swap(out, cap, "image.tmdb.org/t/p/w500/", "image.tmdb.org/t/p/w300/");
+}
 /* a poster card cut from its wide picture: the title's logo at its foot (as Netflix's), over a soft shade; the name
    when there is no logo. Only over the cut picture (a card that fell back to its poster has its own words) */
 static void crop_logo(const Item *it, const CardPrep *cp, float x, float y, float w, float h, float a) {
   if (!cp || !cp->crop || a <= 0.01f)
     return;
   char lu[512];
-  logo_src(it, lu, sizeof lu);
+  card_logo_src(it, lu, sizeof lu);
   if (!(img_shaped_loaded(cp->art, (int)w, (int)h, CARD_R, 3) ||
         img_shaped_loaded(cp->pre, (int)w, (int)h, CARD_R, 3))) {
     if (lu[0] && img_seen_shaped(cp->art, (int)w, (int)h, CARD_R, 3) &&
@@ -1971,9 +2005,11 @@ static void cine_card_art(const Item *it, float ox, float cy, float ow, float ch
   if (logo_fit(lu, 360, 130, &lw, &lh, &lt))
     gfx_image(lt, rtl ? ox + ow - 28 - lw : ox + 28, cy + ch - 28 - lh, lw, lh, 0, WHITE_A((int)(255 * ek)), 0, 0, 1,
               1);
-  else if ((!lu[0] || img_failed(lu)) && lib_id_is_anime(it->type, it->id) && it->name[0])
+  else if ((!lu[0] || img_failed(lu)) && it->name[0])
     text_draw_wrapped(it->name, ox + 28, cy + ch - 28 - 2 * 44, ow - 56, 2, 40, 700, WHITE_A((int)(255 * ek)), -0.4f,
-                      rtl ? ALIGN_RIGHT : ALIGN_LEFT, 44); /* no logo: the title in words (an anime without fanart) */
+                      rtl ? ALIGN_RIGHT : ALIGN_LEFT,
+                      44); /* no logo: the title in words (an anime without fanart, an Indian film metahub has no
+                              logo for: the open card showed a picture and no name) */
   int bd = recs_badges(it);
   float bx = rtl ? ox + 22 : ox + ow - 22, byy = cy + ch - 22 - 42;
   for (int k = 0; k < 2; k++) {
@@ -2622,6 +2658,39 @@ static void board_tick(float dt) {
   card_open_tick(b, dt);
   timer_tick(&b->fade, dt);
   nudge_tick(&b->nudge, dt);
+  { /* For You's ids come in quietly after its page (no version bump, so nothing jumps under the remote): a row asked
+       before its cards had ids stayed empty, or was left out of Home, until a key moved the focus. Once a second:
+       fill the empty rows near the focus, and while the remote rests, take in rows that have cards now */
+    static double nextFill;
+    double now = app_now();
+    if (now >= nextFill && (b->kind == 0 || (kindb(b) && b->fy))) {
+      nextFill = now + 1.0;
+      int onBoard = 0;
+      for (int i = 0; i < b->n; i++) {
+        Row *r = &b->rows[i];
+        if (r->recsIdx < 0)
+          continue;
+        onBoard++;
+        if (!r->items.n && abs(i - b->rowIdx) <= WIN_LOAD)
+          row_load(r);
+      }
+      static unsigned took[NBOARDS], tookN[NBOARDS];
+      int si = (int)(b - boards);
+      if (app_idle() > 2.0f && (took[si] != recs_version() || tookN[si] < 3)) {
+        int pg = b->kind == 0 ? 0 : b->dtype == 1 ? RECS_PG_SHOWS : RECS_PG_MOVIES, ready = 0, rk, cnt;
+        char t[160];
+        for (int i = 0, n = recs_rows_k(pg); i < n; i++)
+          ready += recs_row_info_k(pg, i, t, sizeof t, &rk, &cnt) && cnt > 0;
+        if (ready > onBoard) {
+          if (took[si] != recs_version())
+            tookN[si] = 0;
+          took[si] = recs_version();
+          tookN[si]++; /* (at most 3 times a page: the ids come in waves) */
+          board_rebuild(); /* (in place: the focused row is kept) */
+        }
+      }
+    }
+  }
   if (b->kind == 0 || (b->kind == 1 && b->dtype)) {
     static unsigned ser[NBOARDS]; /* (each board its own: the one not on screen sees the change when it comes back) */
     int si = (int)(b - boards);
@@ -2909,7 +2978,7 @@ static void row_prefetch(Row *r, int slot, int from, int to) {
                      cp->crop ? 3 : fit); /* (not the quick crop once the sharp one is in) */
     if (cp->crop && ((img_idle() && img_shaped_loaded(cp->pre, cw, ch, CARD_R, 3)) || back)) {
       char lu[512];
-      logo_src(&r->items.items[i], lu, sizeof lu);
+      card_logo_src(&r->items.items[i], lu, sizeof lu);
       if (lu[0] && (img_idle() || img_back_shaped(lu, CROP_LOGO_W, CROP_LOGO_H, 0, -1)))
         img_get_sized(lu, CROP_LOGO_W, CROP_LOGO_H, NULL);
     } /* its logo too */
@@ -2942,7 +3011,7 @@ static void row_far_ahead(Row *r) {
     }
     if (img_seen_shaped(cp->art, cw, ch, CARD_R, 3)) {
       char lu[512];
-      logo_src(&r->items.items[i], lu, sizeof lu);
+      card_logo_src(&r->items.items[i], lu, sizeof lu);
       if (lu[0] && img_seen_shaped(lu, CROP_LOGO_W, CROP_LOGO_H, 0, -1))
         img_ahead_shaped(lu, CROP_LOGO_W, CROP_LOGO_H, 0, -1);
       img_ahead_shaped(cp->art, cw, ch, CARD_R, 3);
@@ -2988,7 +3057,7 @@ static void row_ahead(Row *r, int cw, int ch) {
       continue;
     if (d) {
       char lu[512];
-      logo_src(&r->items.items[i], lu, sizeof lu);
+      card_logo_src(&r->items.items[i], lu, sizeof lu);
       if (lu[0])
         img_ahead_shaped(lu, CROP_LOGO_W, CROP_LOGO_H, 0, -1);
       img_ahead_shaped(cp->art, cw, ch, CARD_R, 3);
@@ -3550,7 +3619,7 @@ static void home_pin(Board *b) {
       if (cp->crop) {
         char lu[512];
         img_pin_shaped(cp->art, cw, ch, CARD_R, 3);
-        logo_src(&r->items.items[c], lu, sizeof lu);
+        card_logo_src(&r->items.items[c], lu, sizeof lu);
         img_pin_shaped(lu, CROP_LOGO_W, CROP_LOGO_H, 0, -1);
       } else
         img_pin_shaped(cp->art, cw, ch, CARD_R, r->wide ? 1 : 0);
@@ -3752,8 +3821,12 @@ static int board_warm(Board *b) {
 void tabs_warm_tick(void) {
   static double t0, next, tabAt;
   static int step, nsteps;
-  if (!nsteps)
-    nsteps = form_touch() ? 3 : plat_mem_total_mb() == 0 || plat_mem_total_mb() > 1200 ? 5 : 3;
+  if (!nsteps) {
+    int mem = plat_mem_total_mb();
+    /* the Catalogue asks every addon catalog at once (up to 60): on a 2 GB TV that filled the request lane the screen
+       in front of you waits on, and Shows and Movies "gave up" behind it. It loads when opened there instead */
+    nsteps = form_touch() ? 3 : mem == 0 || mem > 2048 ? 5 : mem > 1200 ? 4 : 3;
+  }
   if (step >= nsteps || !app_splash_done || SCR == SCR_LOGIN || player_open())
     return;
   double now = app_now();
@@ -3764,6 +3837,9 @@ void tabs_warm_tick(void) {
   if (now < t0 || now < next || app_idle() < 0.6f)
     return;
   next = now + 0.25;
+  if (net_pending() > 8 && now - t0 < 6)
+    return; /* the screen in front is still loading: a warm tab would only queue behind it, or ahead of it (6 s at
+               most: a stream lookup or a stalled addon must not hold the warming off for good) */
   if (!tabAt)
     tabAt = now;
   /* Shows (the phones' mixed Discover on a phone), Home, the Library, then Movies and the Catalogue where memory is

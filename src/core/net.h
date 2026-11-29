@@ -41,6 +41,9 @@ void net_pump(void); /* delivers finished requests; call once per frame */
 struct cJSON *net_json(const unsigned char *body);
 void net_json_free(struct cJSON *j); /* a parsed answer freed off the drawing thread */
 int net_pending(void);
+/* TMDB through an ISP block (net.c, "ISP blocks"): 0 nothing seen, 1 this network's DNS answer for a TMDB host did not
+   connect and a DNS-over-HTTPS answer is used, 2 a TMDB host does not answer at all for now (skipped for 5 minutes) */
+int net_host_blocked(void);
 /* synchronous fetch for worker threads of other modules (images); returns malloc'd body or NULL */
 unsigned char *net_fetch_sync(const char *url, size_t *len, int *status, int timeoutMs);
 void net_keep_this_thread(void); /* this worker's net_fetch_sync calls reuse their connections */

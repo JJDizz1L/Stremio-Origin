@@ -34,7 +34,9 @@ static char tid[64], ttype[16];
    done as soon as a 720p one is in or 0.7 s after the first answer. */
 /* quick: a short clip or trailer from IMDb (Preview on focus, the default): no addon is asked, its address is looked up
  * ahead (trailer.c), it plays from its first frame with its sound */
-#define QUICK_IDLE 0.40f /* the moment the card has opened */
+#define QUICK_IDLE                                                                                                     \
+  1.0f /* a second at rest on the card (was 0.40, the moment it had opened: scrolling a key every half second loaded  \
+          and dropped a trailer on nearly every card, about 13 ms a frame and 330 MB more memory on a 2 GB TV) */
 #define QUICK_SECONDS 75
 static int quick;
 static char qFocus[64];

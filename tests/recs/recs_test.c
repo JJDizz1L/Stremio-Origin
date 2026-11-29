@@ -138,6 +138,21 @@ static void synthetic(void) {
   int n2 = recs_rank(&s2, 1, &p2, o2, 4);
   CHECK(n2 == 2 && o2[0].tmdb == 601, "a picked language wins a tie, even from lower in the list");
 
+  /* thin art: a poster and no backdrop (common for Indian titles) is kept; no poster at all is not */
+  {
+    cJSON *la2 = cJSON_CreateArray(), *a = ent(610, "Poster only", "2025-01-01", "kn", 18, 0, 7, 20, 0),
+          *z = ent(611, "No poster", "2025-01-01", "kn", 18, 0, 7, 20, 0);
+    cJSON_ReplaceItemInObject(a, "backdrop_path", cJSON_CreateNull());
+    cJSON_ReplaceItemInObject(z, "poster_path", cJSON_CreateString(""));
+    cJSON_AddItemToArray(la2, a);
+    cJSON_AddItemToArray(la2, z);
+    RecCand c2[4];
+    int k2 = recs_parse(la2, 'm', c2, 4);
+    CHECK(k2 == 1 && c2[0].tmdb == 610 && !c2[0].backdrop[0], "parse: a poster without a backdrop is kept (%d), "
+          "no poster is not", k2);
+    cJSON_Delete(la2);
+  }
+
   /* "Hide films still in cinemas": off shows a 10-day-old film, on leaves it out */
   {
     cJSON *lz = cJSON_CreateArray();
@@ -424,8 +439,13 @@ static void t_taste_langs(void) {
   RecLang L[RECS_MAX_LANGS];
   int n;
   n = recs_langs_allowed("ta,te,ml,kn", "hi,en", "en", &t, L);
-  CHECK(n == 3 && !strcmp(L[0].code, "ta") && !strcmp(L[2].code, "ml") && L[0].strong && L[1].strong && L[2].strong,
-        "languages: an explicit list wins outright, in order, capped at 3");
+  CHECK(n == 4 && !strcmp(L[0].code, "ta") && !strcmp(L[2].code, "ml") && !strcmp(L[3].code, "kn") && L[0].strong &&
+            L[1].strong && L[2].strong && L[3].strong && L[0].pick == 1.0f && L[1].pick > 0.59f && L[1].pick < 0.61f &&
+            L[2].pick < L[1].pick && L[3].pick < L[2].pick && L[3].pick >= 0.3f,
+        "languages: an explicit list wins outright, in order, its picks falling by place");
+  n = recs_langs_allowed("hi,ta,te,ml,kn,bn,mr,pa,gu", "hi,en", "en", &t, L);
+  CHECK(n == RECS_MAX_LANGS && !strcmp(L[RECS_MAX_LANGS - 1].code, "pa"),
+        "languages: an explicit list is capped at %d (%d)", RECS_MAX_LANGS, n);
   n = recs_langs_allowed("", "hi,en,ur", "en", &t, L);
   CHECK(n == 3 && !strcmp(L[0].code, "hi") && L[0].strong && !strcmp(L[1].code, "en") && L[1].strong &&
             !strcmp(L[2].code, "ur") && !L[2].strong,
@@ -1839,6 +1859,35 @@ static void t_picks(void) {
       }
     CHECK(firstTa >= 0 && firstTa <= 6, "picks: a main-language row within the first 6 rows (%d)", firstTa);
     CHECK(nta >= 5 && gap <= 5, "picks: main-language rows spread down the page (%d rows, widest gap %d)", nta, gap);
+  }
+  /* page: four Indian languages chosen, each with low-affinity rows: every one gets a row in the first 12 */
+  {
+    static const char *const IN4[4] = { "hi", "ta", "te", "ml" };
+    page_fixture(0);
+    for (int r = 9; r < 40; r++) {
+      snprintf(g_defs[r].lang, 4, "%s", r % 3 == 0 ? IN4[(r / 3) % 4] : "en");
+      if (r % 3 == 0)
+        g_defs[r].affinity = 0.1f;
+    }
+    int bill[1] = { 0 };
+    RecLang M[4];
+    for (int i = 0; i < 4; i++) {
+      snprintf(M[i].code, 4, "%s", IN4[i]);
+      M[i].strong = 1;
+      M[i].pick = recs_lang_pick(i);
+    }
+    RecPageCtx cx = { .taste = &t,      .today = recs_days("2026-11-09"), .maxRows = 36, .bill = bill, .nbill = 0,
+                      .langs = M,       .nlangs = 4 };
+    static RecPage pg;
+    int k = recs_page_build(&cx, g_in, NR, &pg), first[4] = { -1, -1, -1, -1 };
+    for (int i = 0; i < k; i++)
+      for (int l = 0; l < 4; l++)
+        if (first[l] < 0 && !strcmp(g_in[pg.rows[i].in].def->lang, IN4[l]))
+          first[l] = i;
+    CHECK(first[0] >= 0 && first[0] < 12 && first[1] >= 0 && first[1] < 12 && first[2] >= 0 && first[2] < 12 &&
+              first[3] >= 0 && first[3] < 12 && k <= 36,
+          "picks: four chosen languages each have a row in the first 12 (hi %d, ta %d, te %d, ml %d; %d rows)",
+          first[0], first[1], first[2], first[3], k);
   }
   /* Top picks: a chosen language gets places early even with little history */
   {
