@@ -425,6 +425,8 @@ int plat_map_key(const SDL_KeyboardEvent *e) {
       plat_fullscreen_toggle();
     return K_NONE;
   }
+  if (alt && !ctrl && k == SDLK_LEFT)
+    return K_BACK;
   if (ctrl && k == SDLK_f)
     return K_GREEN;
   if (ctrl && k == SDLK_v)
@@ -603,8 +605,9 @@ unsigned plat_touch_cancel_event(void) {
   return 0;
 }
 int plat_open_url(const char *url) {
-  (void)url;
-  return 0;
+  if (!url || (strncmp(url, "https://", 8) && strncmp(url, "http://", 7)))
+    return 0;
+  return SDL_OpenURL(url) == 0;
 }
 /* ---- updates: the release's setup file, downloaded on a thread into %TEMP%, its SHA-256 checked against the one
    GitHub lists, then run silently (/S) with /RELAUNCH; the app closes so the files can be replaced, and the installer

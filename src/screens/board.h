@@ -24,6 +24,8 @@ float board_open_wait(void); /* how much longer than its quickest the focused ci
 int board_on_billboard(void); /* the focus is on Home's cinematic billboard */
 #if SB_PRECISE_POINTER_NAV
 int board_wheel_row(float x, float y);
+void board_home_wheel(int row, float dx, float dy);
+void board_home_keyboard(void);
 void board_wheel_step(int ri, int dir);
 #endif
 int board_rows_docked(void); /* the rows have scrolled up under the top bar (its soft top fade shows) */

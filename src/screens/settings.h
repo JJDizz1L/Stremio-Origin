@@ -2,6 +2,9 @@
 #define SB_SETTINGS_H
 #include "core/app.h"
 extern Screen setScreen;
+#if SB_PRECISE_POINTER_NAV
+void settings_pointer_wheel(float x, float y, float dy);
+#endif
 void settings_open_about(void);
 void settings_open_keys(void); /* Settings > Keys (the TMDB key, the Trakt id) */
 int settings_apply_pref(

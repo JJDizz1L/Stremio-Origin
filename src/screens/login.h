@@ -3,6 +3,9 @@
 #include "core/app.h"
 #include "ui/gfx.h"
 extern Screen loginScreen;
+#if SB_PRECISE_POINTER_NAV
+void login_tab(int reverse);
+#endif
 /* "Signed in! Loading…" and its running line (since: when it started), at opacity a: the sign-in's last step, and the
  * start screen's look right after it */
 void login_loading_draw(double since, float a);

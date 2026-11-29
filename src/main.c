@@ -884,8 +884,13 @@ int main(int argc, char **argv) {
     }
   } /* development: tests/nuvio */
   if (sb_signed_in() || getenv("SB_SKIP_LOGIN")) {
+#if SB_PRECISE_POINTER_NAV
+    app_splash_done = 1;
+#endif
     app_go(SCR_HOME, NULL, 1);
+#if !SB_PRECISE_POINTER_NAV
     splash_start(1, 0);
+#endif
   } /* SB_SKIP_LOGIN: the default rows without an account (development) */
   else {
     app_splash_done = 1;
@@ -930,6 +935,13 @@ int main(int argc, char **argv) {
             app_menu_key();
           continue;
         } /* the menu key, Shift+F10: the card's menu */
+#endif
+#if SB_PRECISE_POINTER_NAV
+        if (SCR == SCR_LOGIN && !app_overlay && e.key.keysym.sym == SDLK_TAB) {
+          if (e.type == SDL_KEYDOWN && !e.key.repeat)
+            login_tab((e.key.keysym.mod & KMOD_SHIFT) != 0);
+          continue;
+        }
 #endif
         int k = plat_map_key(&e.key);
 #if !SB_WINDOWED

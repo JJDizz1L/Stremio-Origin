@@ -3,6 +3,9 @@
    row to row; switches flip with OK, choices drill in (the settings slide out to the left, the choices come in
    from the right); the accent blobs drift behind (app.c, shared with Search); a key-hint bar at the bottom. */
 #include "screens/settings.h"
+#ifndef SB_PRECISE_POINTER_NAV
+#define SB_PRECISE_POINTER_NAV 0
+#endif
 #include "screens/board.h"
 #include "platform/plat.h"
 #include "core/keys.h"
@@ -52,6 +55,10 @@
 #define LOOK_H 156.0f
 #define LOOK_PICK_H (LOOK_H + 12.0f)
 #define KEYS_H 446.0f
+#if SB_PRECISE_POINTER_NAV
+enum { SCROLL_CATEGORIES = 1, SCROLL_OPTIONS = 2, SCROLL_CHOICES = 4 };
+static unsigned pointerScroll;
+#endif
 static int wnBtn; /* About: What's new, beside the update pill, has the focus (Up from the first row) */
 static Tween supK;
 static int supWant; /* the support row: which code shows (0 the coffee, 1 GitHub); OK turns it over */
@@ -270,7 +277,8 @@ static int addon_opts(void) {
         size_t L = strlen(ds);
         snprintf(ds + L, sizeof ds - L, "%s%s", L ? "   " : "", T("Adult content"));
       } /* the manifest's own warning */
-      snprintf(s->ds, sizeof s->ds, "%s", sb_addon_on(a) ? ds : T("Off on this TV only"));
+      snprintf(s->ds, sizeof s->ds, "%s",
+               sb_addon_on(a) ? ds : T(SB_PRECISE_POINTER_NAV ? "Off on this PC only" : "Off on this TV only"));
     }
   return n;
 }
@@ -656,7 +664,8 @@ static void build(void) {
     set_s(&audS[naud++], "dtsMode", "DTS sound",
           "Auto finds out what this TV plays. Convert if you are not sure. Off leaves it to the TV", DTSM, 3, "auto");
   set_s(&audS[naud++], "uiSound", "Interface sounds", "A soft click as you move between titles", OO, 2, "false");
-  set_s(&audS[naud++], "uiSoundVol", "Interface sound level", "Of the TV\xe2\x80\x99s volume", SVOL, 10, "30");
+  set_s(&audS[naud++], "uiSoundVol", "Interface sound level",
+        SB_PRECISE_POINTER_NAV ? "Relative to system volume" : "Of the TV\xe2\x80\x99s volume", SVOL, 10, "30");
   set_s(&lookS[0], "accent", "Accent colour", "Dynamic: the colours of the title you open", ACCENT_OPTS, 20, "logo");
   set_s(&lookS[1], "catalogueTab", "Catalogue tab",
         "Collections and your addons\xe2\x80\x99 catalogues in their own tab", OO, 2, "true");
@@ -761,6 +770,10 @@ static const char *val_text(const Setting *o, char *buf, size_t cap) {
 }
 /* a new category's settings come in from the side the focus moved to */
 static void show_cat(int i, int dir) {
+#if SB_PRECISE_POINTER_NAV
+  pointerScroll &= ~(SCROLL_OPTIONS | SCROLL_CHOICES);
+  tween_set(&S.optsY, 0);
+#endif
   S.shown = i;
   S.optsAt = app_now();
   S.optsDir = dir;
@@ -795,6 +808,9 @@ static void enter(const void *p) {
   S.cat = 0;
   S.idx = 0;
   S.pick = -1;
+#if SB_PRECISE_POINTER_NAV
+  pointerScroll = 0;
+#endif
   show_cat(0, 1);
   tween_set(&S.catsY, 0);
   tween_set(&S.optsY, 0);
@@ -966,7 +982,8 @@ static void ab_tick(void) {
     snprintf(d, sizeof d, "%s",
              T1("Set for {n} Mbps. New network? Switch off and on again", "n", store_get("netMbps", "0")));
   else
-    snprintf(d, sizeof d, "%s", T("Play starts the best stream for this TV and your internet speed"));
+    snprintf(d, sizeof d, "%s", T(SB_PRECISE_POINTER_NAV ? "Play picks a stream for this PC and your internet speed"
+                                                        : "Play starts the best stream for this TV and your internet speed"));
   if (strcmp(playBase[4].ds, d)) {
     snprintf(playBase[4].ds, sizeof playBase[4].ds, "%s", d);
     playBase[4].raw = 0;
@@ -1288,6 +1305,9 @@ static void hl_draw(const Hl *p, float x, float w, float oy) {
 
 /* ---- the drill-in choice list ---- */
 static void open_pick(void) {
+#if SB_PRECISE_POINTER_NAV
+  pointerScroll &= ~SCROLL_CHOICES;
+#endif
   const Setting *o = &cats[S.cat].opts[S.idx];
   if (o == &subsS[1])
     subs_provider_opts();
@@ -1311,6 +1331,10 @@ static void close_pick(void) {
 }
 static void close_pick(void);
 static int key(int k) {
+#if SB_PRECISE_POINTER_NAV
+  if (k == K_UP || k == K_DOWN || k == K_LEFT || k == K_RIGHT)
+    pointerScroll = 0;
+#endif
   if (form_touch() && k == K_BACK) {
     if (S.zone == 2) {
       close_pick();
@@ -1607,7 +1631,10 @@ static void tick(float dt) {
   } /* each new set of key hints fades in */
   /* the categories scroll only as far as the focus needs; the panel keeps the focused row clear of its bottom edge */
   float cb = S.catY[S.cat] + 64, cy = cb > COLH - 60 ? cb - COLH + 60 : 0;
-  tween_to(&S.catsY, -cy, 0.22f, EASE_CSS_EASE);
+#if SB_PRECISE_POINTER_NAV
+  if (!(pointerScroll & SCROLL_CATEGORIES))
+#endif
+    tween_to(&S.catsY, -cy, 0.22f, EASE_CSS_EASE);
   hl_to(&S.hc, S.catY[S.cat], 64, 1, S.zone == 0 ? SET_FOCUS : WHITE_A(46));
   tween_to(&S.loA, S.zone == 0 && cats[S.cat].out ? 0.25f : 1, 0.22f, EASE_CSS_EASE);
   int oz = S.zone != 0 && S.cat == S.shown && S.idx < S.optN;
@@ -1623,6 +1650,10 @@ static void tick(float dt) {
         oy = mx;
     }
   }
+#if SB_PRECISE_POINTER_NAV
+  if (pointerScroll & SCROLL_OPTIONS)
+    oy = fminf(-S.optsY.v, fmaxf(0, S.optTot - CLH));
+#endif
   tween_to(&S.optsY, -oy, 0.22f, EASE_CSS_EASE);
   if (S.zone != 1)
     wnBtn = 0;
@@ -1641,7 +1672,10 @@ static void tick(float dt) {
       if (py > mx)
         py = mx;
     }
-    tween_to(&S.pickY, -py, 0.22f, EASE_SNAP);
+#if SB_PRECISE_POINTER_NAV
+    if (!(pointerScroll & SCROLL_CHOICES))
+#endif
+      tween_to(&S.pickY, -py, 0.22f, EASE_SNAP);
     hl_to(&S.hp, S.pick * 72.0f, 68, 1, SET_FOCUS);
   }
 }
@@ -2046,10 +2080,12 @@ void settings_open_about(void) {
 }
 static void cat_focus(int i, int b) {
   (void)b;
+#if !SB_PRECISE_POINTER_NAV
   if (app_scroll_hold()) {
     topnav_leave();
     return;
-  } /* a desktop: pointing at a section only lights it (below); a click opens it */
+  }
+#endif
   int w = topNav.active;
   topnav_leave();
   if (S.cat != i) {
@@ -2079,6 +2115,80 @@ static void pick_focus(int i, int b) {
   if (S.pick != i)
     S.pick = i;
 }
+#if SB_PRECISE_POINTER_NAV
+static void settings_back(int a, int b) {
+  (void)a;
+  (void)b;
+  app_back();
+}
+
+static void settings_hover(int i, int pane) {
+  (void)i;
+  (void)pane;
+}
+
+static void settings_click(int i, int pane) {
+  if (pane == SCROLL_CATEGORIES)
+    cat_focus(i, 0);
+  else if (pane == SCROLL_OPTIONS) {
+    wnBtn = 0;
+    opt_focus(i, 0);
+  } else
+    pick_focus(i, 0);
+  key(K_OK);
+}
+
+static float categories_height(void) {
+  return S.catY[ncat - 1] + 64 + 60;
+}
+
+static float choices_height(const Setting *o) {
+  return o->nopts * 72.0f - ROWGAP + 28;
+}
+
+#define SCROLLBAR_GUTTER 24.0f
+
+static int over_scroll_pane(float x, float left, float width) {
+  return app_rtl() ? x >= left - SCROLLBAR_GUTTER && x < left + width
+                   : x >= left && x < left + width + SCROLLBAR_GUTTER;
+}
+
+static void draw_scrollbar(float x, float y, float w, float h, float total, float offset) {
+  if (total <= h + 0.5f)
+    return;
+  float track = h - 16;
+  float thumb = fmaxf(40, track * h / total);
+  float position = fmaxf(0, fminf(1, -offset / (total - h)));
+  float barX = app_rtl() ? x - 20 : x + w + 10;
+  gfx_rrect(barX, y + 8, 10, track, 5, WHITE_A(38));
+  gfx_rrect(barX, y + 8 + (track - thumb) * position, 10, thumb, 5, WHITE_A(180));
+}
+
+static void scroll_pane(Tween *offset, unsigned pane, float total, float height, float dy) {
+  float limit = fmaxf(0, total - height);
+  if (limit == 0)
+    return;
+  pointerScroll |= pane;
+  tween_set(offset, fmaxf(-limit, fminf(0, offset->v + dy * 100)));
+}
+
+void settings_pointer_wheel(float x, float y, float dy) {
+  if (!dy)
+    return;
+  float panel = MX(CLX, CLW), categories = MX(WX, CATW);
+  if (S.zone == 2) {
+    const Setting *o = &cats[S.cat].opts[S.idx];
+    float preview = o == &lookS[0] ? LOOK_PICK_H : 0;
+    if (over_scroll_pane(x, panel, CLW) && y >= PKY + preview && y < PKY + PKH)
+      scroll_pane(&S.pickY, SCROLL_CHOICES, choices_height(o), PKH - preview, dy);
+  } else if (over_scroll_pane(x, panel, CLW) && y >= CLY && y < CLY + CLH) {
+    scroll_pane(&S.optsY, SCROLL_OPTIONS, S.optTot, CLH, dy);
+  } else if (over_scroll_pane(x, categories, CATW) && y >= WY && y < WY + COLH) {
+    scroll_pane(&S.catsY, SCROLL_CATEGORIES, categories_height(), COLH, dy);
+  }
+}
+#endif
+
 static void pick_outside(int a, int b) {
   (void)a;
   (void)b;
@@ -2448,9 +2558,13 @@ static void draw(void) {
     int f = S.zone == 0 && i == S.cat, cur = i == S.cat && !f;
     float y = S.catY[i] + 10 * (1 - e), nx = f ? nudge_x(&S.nudge) : 0, ny = f ? nudge_y(&S.nudge) : 0;
     if (S.zone != 2)
+#if SB_PRECISE_POINTER_NAV
+      hit_add(cx, S.catY[i], CATW, 64, settings_hover, settings_click, i, SCROLL_CATEGORIES);
+#else
       hit_add(cx, S.catY[i], CATW, 64, cat_focus, NULL, i, 0);
-#if SB_WINDOWED
-    if (S.zone != 2 && i != S.cat && app_ptr_hovers(cat_focus, i))
+#endif
+#if SB_PRECISE_POINTER_NAV
+    if (S.zone != 2 && i != S.cat && app_ptr_hovers(settings_hover, i))
       gfx_rrect(cx, S.catY[i], CATW, 64, 18, WHITE_A(16)); /* under the pointer: a faint glass, the click opens it */
 #endif
     uint32_t tc = c->out ? (f ? SET_LOGOUT_FOCUS : SET_LOGOUT) : f ? SET_FOCUS_TEXT : cur ? SET_CURRENT : SET_CATEGORY;
@@ -2464,8 +2578,12 @@ static void draw(void) {
     gfx_opacity_pop();
   }
   gfx_offset_pop();
-  gfx_opacity_pop();
   gfx_clip_pop();
+#if SB_PRECISE_POINTER_NAV
+  if (S.zone != 2)
+    draw_scrollbar(cx, WY, CATW, COLH, categories_height(), S.catsY.v);
+#endif
+  gfx_opacity_pop();
   gfx_offset_pop();
   /* ---- the panel: the rows sit directly on the page ---- */
   float px = MX(PNX, PNW), clx = MX(CLX, CLW);
@@ -2506,7 +2624,11 @@ static void draw(void) {
       float ry = S.optY[i] + S.ra[i].dy.v;
       int f = inZ && i == S.idx;
       if (S.zone != 2 && S.cat == S.shown)
+#if SB_PRECISE_POINTER_NAV
+        hit_act(clx, ry, CLW, S.optH[i], settings_click, i, SCROLL_OPTIONS);
+#else
         hit_add(clx, ry, CLW, S.optH[i], opt_focus, NULL, i, 0);
+#endif
       float nx = f && S.zone == 1 ? nudge_x(&S.nudge) : 0, ny = f && S.zone == 1 ? nudge_y(&S.nudge) : 0;
       draw_row(&c->opts[i], i, clx, ry, S.optH[i], f, nx, ny);
     }
@@ -2516,8 +2638,11 @@ static void draw(void) {
     }
     gfx_offset_pop();
     edge_fades(clx, CLY, CLW, CLH, S.optsY.v<-0.5f, S.optTot + S.optsY.v> CLH + 2);
-    gfx_opacity_pop();
     gfx_clip_pop();
+#if SB_PRECISE_POINTER_NAV
+    draw_scrollbar(clx, CLY, CLW, CLH, S.optTot, S.optsY.v);
+#endif
+    gfx_opacity_pop();
     gfx_offset_pop();
   }
   /* ---- the choices of one setting: drilled into, in the panel's place ---- */
@@ -2550,7 +2675,11 @@ static void draw(void) {
       int f = j == S.pick, on = !strcmp(o->opts[j].v, cur);
       float nx = f ? nudge_x(&S.nudge) : 0, ny = f ? nudge_y(&S.nudge) : 0, ex = 18 * (1 - e) * (rtl ? -1 : 1);
       if (S.zone == 2)
+#if SB_PRECISE_POINTER_NAV
+        hit_act(clx, y, CLW, 68, settings_click, j, SCROLL_CHOICES);
+#else
         hit_add(clx, y, CLW, 68, pick_focus, NULL, j, 0);
+#endif
       gfx_opacity_push(e);
       const char *lb = !strcmp(o->k, "uiLang") ? o->opts[j].lb : T(o->opts[j].lb);
       line(lb, (rtl ? clx + CLW - 24 : clx + 24) + nx + ex, y + ny, 68, 30, on ? 600 : 500,
@@ -2566,9 +2695,22 @@ static void draw(void) {
     gfx_offset_pop();
     edge_fades(clx, listY, CLW, listH, S.pickY.v<-0.5f, o->nopts * 72.0f - ROWGAP + 28 + S.pickY.v> listH + 2);
     gfx_clip_pop();
+#if SB_PRECISE_POINTER_NAV
+    draw_scrollbar(clx, listY, CLW, listH, choices_height(o), S.pickY.v);
+#endif
     gfx_offset_pop();
     gfx_opacity_pop();
   }
+#if SB_PRECISE_POINTER_NAV
+  const char *back = best_speed_busy() ? T("Stop the test") : T("Back");
+  float width = text_width(back, 25, 600, 0) + 82;
+  float x = MX(WX, width), y = WY - 63;
+  int hovered = app_ptr_over(x, y, width, 54);
+  gfx_rrect(x, y, width, 54, 14, WHITE_A(hovered ? 38 : 20));
+  icon_draw(rtl ? "k_right" : "k_left", rtl ? x + width - 45 : x + 17, y + 15, 24, WHITE_A(235));
+  line(back, rtl ? x + width - 55 : x + 55, y, 54, 25, 600, WHITE_A(250), 0, width - 70, al);
+  hit_act(x, y, width, 54, settings_back, 0, 0);
+#else
   /* ---- the key hints: each new set fades in ---- */
   {
     struct {
@@ -2617,5 +2759,6 @@ static void draw(void) {
     gfx_offset_pop();
     gfx_opacity_pop();
   }
+#endif
 }
 Screen setScreen = { enter, NULL, key, tick, draw, NULL, NULL, NULL };

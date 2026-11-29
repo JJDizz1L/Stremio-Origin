@@ -6,7 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 /* Development: SB_POST="300:key F11,320:type abc,340:move 640 360,360:click 640 360,380:rclick 640 360,400:dbl 640 360,
-   420:wheel -120 640 360,440:altenter" posts real Windows input messages to this window at those frames (window
+   420:wheel -120 640 360,430:hwheel 120 640 360,440:altenter" posts real Windows input messages to this window at those frames (window
    pixels), so tests go through SDL, the key map and the mouse mapping as a person's input would, without moving their
    mouse */
 int win_screen_shot(void *hwnd, const char *path);
@@ -49,10 +49,11 @@ void win_dev_input(void *hwnd, int frame) {
           PostMessageW(w, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(x, y));
           PostMessageW(w, WM_LBUTTONUP, 0, MAKELPARAM(x, y));
         }
-      } else if (sscanf(a, "wheel %d %d %d", &d, &x, &y) == 3) {
+      } else if (sscanf(a, "wheel %d %d %d", &d, &x, &y) == 3 ||
+                 sscanf(a, "hwheel %d %d %d", &d, &x, &y) == 3) {
         POINT s = { x, y };
         ClientToScreen(w, &s);
-        PostMessageW(w, WM_MOUSEWHEEL, MAKEWPARAM(0, (short)d), MAKELPARAM(s.x, s.y));
+        PostMessageW(w, a[0] == 'h' ? WM_MOUSEHWHEEL : WM_MOUSEWHEEL, MAKEWPARAM(0, (short)d), MAKELPARAM(s.x, s.y));
       } else if (sscanf(a, "place %d %d %d %d", &x, &y, &d, &d2) == 4) {
         RECT r = { 0, 0, d, d2 };
         AdjustWindowRectEx(&r, (DWORD)GetWindowLongW(w, GWL_STYLE), FALSE, (DWORD)GetWindowLongW(w, GWL_EXSTYLE));

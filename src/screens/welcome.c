@@ -2879,6 +2879,12 @@ int welcome_ready(void) {
   return !is_due() || W.checked || preload();
 }
 void welcome_tick(void) {
+#if SB_PRECISE_POINTER_NAV
+  if (!W.open && !env_on("SB_GUIDE") && !env_on("SB_WHATSNEW")) {
+    W.checked = 1;
+    return;
+  }
+#endif
   if (form_touch()) {
     W.checked = 1;
     return;

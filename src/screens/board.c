@@ -133,6 +133,10 @@ typedef struct {
   double dotsGo;
   char scoped[64];
   Tween hostY;
+#if SB_PRECISE_POINTER_NAV
+  int pointerBrowse;
+  float pointerBase;
+#endif
   Timer1 fade;
   Nudge nudge;
   /* the focused card opens after a rest (as Nuvio's): wider, its backdrop over its poster, then the trailer in it */
@@ -179,6 +183,9 @@ enum { HP_IDLE, HP_GATHER, HP_LATER_WAIT, HP_LATER_OUT };
 #define NBOARDS 6 /* (a catalog answer's token keeps the board in 3 bits: 8 at most) */
 #define B_CATALOGUE 4
 #define B_ANIME 5
+#if SB_PRECISE_POINTER_NAV
+static int clickedHomeRow = -1, clickedHomeCol;
+#endif
 static Board
     boards[NBOARDS]; /* Home, Shows (the phones' Discover), a collection tile's page, Movies, Catalogue, Anime */
 /* the board SCR_DISC shows: Shows 1, Movies 3, Catalogue 4, Anime 5 (each tab keeps its own rows: switching never
@@ -204,6 +211,10 @@ static int spotOn(Board *b) {
   return spotk(b) && b->featOn;
 } /* the spotlight has the focus (its titles may still be on the way) */
 static int focusOn(Board *b) {
+#if SB_PRECISE_POINTER_NAV
+  if (b->pointerBrowse)
+    return 0;
+#endif
   return cur() == b && !topNav.active && !spotOn(b);
 }
 /* the fast-scroll test: where Home's focus is (rank among the shown rows; -2 top bar, -1 billboard), the shown rows */
@@ -312,10 +323,18 @@ float board_open_wait(void) {
 } /* (the clip in the card waits as long as it does) */
 int board_rows_docked(void) {
   Board *b = cur();
+#if SB_PRECISE_POINTER_NAV
+  if (b && b->pointerBrowse)
+    return b->pointerBase + b->hostY.v < CINE_TOP + 30;
+#endif
   return b && focusOn(b) && (lay0(b) || b->rowIdx > 0);
 } /* the rows have scrolled up under the top bar */
 int board_on_billboard(void) {
   Board *b = cur();
+#if SB_PRECISE_POINTER_NAV
+  if (b && b->pointerBrowse)
+    return 0;
+#endif
   return b && !topNav.active && spotOn(b) && b->cine && b->bill;
 }
 int board_near_items(const Item **out, int max) {
@@ -784,11 +803,16 @@ static int kind_stale(const Board *b) {
                       (b->animeLibVer != lib_anime_version() && app_anime_on()));
 }
 static void rows_window(Board *b) {
-  b->winRow = b->rowIdx;
+  int anchor = b->rowIdx;
+#if SB_PRECISE_POINTER_NAV
+  if (b->pointerBrowse)
+    anchor = b->winRow;
+#endif
+  b->winRow = anchor;
   if (kindb(b)) { /* (Cinemeta rows already loaded stay: freed ones could not come back without the network) */
     for (int i = 0; i < b->n; i++) {
       Row *r = &b->rows[i];
-      int d = abs(i - b->rowIdx);
+      int d = abs(i - anchor);
       if (d <= KIND_ASK)
         kind_ask(b, i);
       if (r->recsIdx < 0)
@@ -808,7 +832,7 @@ static void rows_window(Board *b) {
     Row *r = &b->rows[i];
     if (r->recsIdx < 0)
       continue;
-    int d = abs(i - b->rowIdx);
+    int d = abs(i - anchor);
     if (d <= WIN_LOAD)
       row_load(r);
     else if (d > WIN_DROP && r->items.n) {
@@ -1873,7 +1897,7 @@ static void bill_draw(Board *b) {
   }
   /* its preview plays inside it, under the words: the plane goes behind this rectangle and the window is see-through
    * there */
-  if (spotOn(b) && !topNav.active && a > 0.99f) {
+  if (board_on_billboard() && a > 0.99f) {
     btr_card_rect(X, Y, W, H);
     float va = btr_card_alpha();
     if (va > 0.001f)
@@ -2148,12 +2172,18 @@ static void board_enter_k(Board *b) {
   } /* arriving on the spotlight: the rows start where they will rest (no slide down after) */
   if (app_splash_done)
     timer_start(&b->fade, 0.5f); /* every switch to this tab: the rows rise in one after another (row_in) */
+#if SB_PRECISE_POINTER_NAV
+  if (!b->pointerBrowse)
+#endif
   for (int i = 0; i < b->n; i++) {
     slide_row(&b->rows[i]);
     tween_set(&b->rows[i].off, b->rows[i].off.to);
     tween_set(&b->rows[i].pos, b->rows[i].pos.to);
   }
-  tween_set(&b->hostY, 0);
+#if SB_PRECISE_POINTER_NAV
+  if (!b->pointerBrowse)
+#endif
+    tween_set(&b->hostY, 0);
   b->fastBg = 1;
   hero_soon(b, 70);
 }
@@ -2289,7 +2319,12 @@ static void row_more(Board *b, int ri) {
   if (ri < 0 || ri >= b->n)
     return;
   Row *r = &b->rows[ri];
-  if (!r->more || r->paging || r->items.n - r->col > 8 || app_now() < r->pageAt)
+  int col = r->col;
+#if SB_PRECISE_POINTER_NAV
+  if (b->pointerBrowse)
+    col = (int)r->pos.v;
+#endif
+  if (!r->more || r->paging || r->items.n - col > 8 || app_now() < r->pageAt)
     return;
   r->paging = 1;
   sb_catalog_page(&r->def, r->skipAt, on_page, tok(b, ri));
@@ -2314,7 +2349,71 @@ static void spot_leave(Board *b) {
     accent_scope(NULL, NULL, NULL);
   }
 }
+#if SB_PRECISE_POINTER_NAV
+static float home_rows_start(const Board *b) {
+  return b->pointerBase + b->hostY.v;
+}
+
+static int home_visible_row(const Board *b) {
+  float y = home_rows_start(b);
+  int last = 0;
+  for (int i = 0; i < b->n; i++) {
+    const Row *r = &b->rows[i];
+    if (r->hidden)
+      continue;
+    if (y + row_h(r) * 0.65f > CINE_TOP)
+      return i;
+    y += row_h(r);
+    last = i;
+  }
+  return last;
+}
+
+static void home_bound_scroll(Board *b) {
+  float total = 0;
+  for (int i = 0; i < b->n; i++)
+    if (!b->rows[i].hidden)
+      total += row_h(&b->rows[i]);
+  float bottom = fmaxf(0, b->pointerBase + total - SB_H);
+  tween_set(&b->hostY, fmaxf(-bottom, fminf(0, b->hostY.v)));
+}
+
+void board_home_keyboard(void) {
+  Board *b = &boards[0];
+  if (SCR != SCR_HOME || !b->pointerBrowse)
+    return;
+  int row = home_visible_row(b);
+  b->pointerBrowse = 0;
+  if (spotOn(b) && b->hostY.v > -180)
+    return;
+  spot_leave(b);
+  if (row >= b->n)
+    return;
+  b->rowIdx = row;
+  Row *r = &b->rows[row];
+  r->col = (int)ceilf(r->pos.v);
+  if (r->col > col_last(r))
+    r->col = col_last(r);
+  slide_row_k(r, 1);
+  hero_soon(b, 70);
+}
+#endif
+
 static int board_key(Board *b, int k) {
+#if SB_PRECISE_POINTER_NAV
+  if (k == K_BACK && b->pointerBrowse) {
+    b->pointerBrowse = 0;
+    if (spotk(b) && b->nfeat) {
+      b->featOn = 1;
+      b->billBtn = 0;
+      feat_arm(b);
+    }
+    int first = first_visible_row(b, 0, 1);
+    b->rowIdx = first >= 0 ? first : 0;
+    hero_soon(b, 70);
+    return 1;
+  }
+#endif
   if (spotOn(b) && lay0(b)) { /* the billboard: Play / More info; past them, the next or previous title */
     if (k == K_RIGHT) {
       if (b->billBtn == 0)
@@ -2728,6 +2827,15 @@ static void board_tick(float dt) {
         board_rebuild();
     }
   }
+#if SB_PRECISE_POINTER_NAV
+  if (b->pointerBrowse) {
+    int row = home_visible_row(b);
+    if (b->winRow != row) {
+      b->winRow = row;
+      rows_window(b);
+    }
+  } else
+#endif
   if ((b->kind == 0 || kindb(b)) && b->winRow != b->rowIdx)
     rows_window(b); /* (the focused row changed) */
   if (lay0(b)) { /* the focused row's details make room under it; the rows dock under the bar */
@@ -2830,8 +2938,15 @@ static void board_tick(float dt) {
     for (int i = 0; i < b->rowIdx; i++)
       if (!b->rows[i].hidden)
         y += row_h(&b->rows[i]);
-  tween_to(&b->hostY, -y, 0.22f, EASE_ROW);
-  tween_tick(&b->hostY, dt);
+#if SB_PRECISE_POINTER_NAV
+  if (b->pointerBrowse)
+    home_bound_scroll(b);
+  else
+#endif
+  {
+    tween_to(&b->hostY, -y, 0.22f, EASE_ROW);
+    tween_tick(&b->hostY, dt);
+  }
   int nx = first_visible_row(b, vi + 1, 1);
   for (int i = 0; i < b->n; i++) {
     Row *r = &b->rows[i];
@@ -3070,6 +3185,43 @@ static void row_ahead(Row *r, int cw, int ch) {
 /* a desktop: a card the pointer may only bring into view by a click (another row, the spotlight in focus, or one
    whose opening would run past the screen's edge) */
 static int slot_row(const Board *b, const Row *r, int ri);
+#if SB_PRECISE_POINTER_NAV
+static void home_card_click(int ri, int col) {
+  Board *b = &boards[0];
+  if (SCR != SCR_HOME || ri < 0 || ri >= b->n)
+    return;
+  Row *r = &b->rows[ri];
+  if (r->hidden || col < 0 || col > col_last(r))
+    return;
+  clickedHomeRow = ri;
+  clickedHomeCol = col;
+  if (col < r->items.n)
+    app_open_item(&r->items.items[col]);
+  else if (col < r->ntiles) {
+    const ColFolder *folder = &r->tiles[col];
+    app_go(SCR_COL, &folder, 0);
+  } else if (see_all(r) && col == r->items.n)
+    see_all_open(r);
+  clickedHomeRow = -1;
+}
+#endif
+
+static void card_hit(float x, float y, float w, float h, int ri, int col) {
+#if SB_PRECISE_POINTER_NAV
+  if (SCR == SCR_HOME) {
+    hit_add(x, y, w, h, card_focus, home_card_click, ri, col);
+    extern void gfx_xform_point(float *x, float *y);
+    float left = x, top = y, right = x + w, bottom = y + h;
+    gfx_xform_point(&left, &top);
+    gfx_xform_point(&right, &bottom);
+    if (app_ptr_over(left, top, right - left, bottom - top))
+      gfx_ring(x - 3, y - 3, w + 6, h + 6, CARD_R + 3, 2.5f, WHITE_A(200));
+    return;
+  }
+#endif
+  hit_add(x, y, w, h, card_focus, NULL, ri, col);
+}
+
 static void card_peek(Board *b, const Row *r, int ri, int i, float x, float cw, int opens) {
   if (i != r->col && slot_row(b, r, ri)) {
     hit_peek_last(); /* (the slot's row: a pointer brings a card into the box by a click, it never moves the row) */
@@ -3105,6 +3257,12 @@ static void row_page(int ri, int dir) {
   if (!b || ri >= b->n)
     return;
   Row *r = &b->rows[ri];
+#if SB_PRECISE_POINTER_NAV
+  if (SCR == SCR_HOME) {
+    board_home_wheel(ri, dir * (SB_W - 160) / 180, 0);
+    return;
+  }
+#endif
   int vis = (int)((SB_W - 96) / step_of(r)), n = vis > 1 ? vis - 1 : 1, last = col_last(r),
       c = (int)(r->off.to / step_of(r) + 0.5f) + dir * n; /* (from the first card in view: a hover may have moved the
                                                                focus without moving the row) */
@@ -3127,9 +3285,45 @@ static void row_page(int ri, int dir) {
   sound_focus();
 }
 #if SB_PRECISE_POINTER_NAV
+void board_home_wheel(int ri, float dx, float dy) {
+  Board *b = &boards[0];
+  if (SCR != SCR_HOME)
+    return;
+  if (!dy && (!dx || ri < 0 || ri >= b->n || b->rows[ri].hidden))
+    return;
+  if (!b->pointerBrowse && dy > 0 && b->hostY.v >= 0)
+    return;
+  if (!b->pointerBrowse) {
+    b->pointerBase = b->topY.v + (spotk(b) ? b->spotY.v : 0);
+    b->pointerBrowse = 1;
+    b->winRow = -1;
+  }
+  topnav_leave();
+  if (dy) {
+    tween_set(&b->hostY, b->hostY.v + dy * 120);
+    home_bound_scroll(b);
+    return;
+  }
+  Row *r = &b->rows[ri];
+  float step = step_of(r);
+  float last = fmaxf(0, 96 + col_last(r) * step + card_w(r) - SB_W);
+  float off = fmaxf(0, fminf(last, r->off.v + dx * 180));
+  tween_set(&r->off, off);
+  tween_set(&r->pos, off / step);
+  row_more(b, ri);
+}
+
+static void home_wheel_area(int row, int unused) {
+  (void)row;
+  (void)unused;
+}
+
 int board_wheel_row(float x, float y) {
   const Hit *hit = hit_at(x, y);
-  return cur() && hit && (hit->focus == card_focus || hit->act == row_page) ? hit->a : -1;
+  return cur() && hit &&
+                 (hit->focus == card_focus || hit->act == row_page || hit->act == home_wheel_area)
+             ? hit->a
+             : -1;
 }
 
 void board_wheel_step(int ri, int dir) {
@@ -3153,28 +3347,46 @@ static void row_arrows(Board *b, Row *r, int ri, float cy, float ch) {
   extern void gfx_xform_point(float *x, float *y);
   float sx = 0, sy = cy;
   gfx_xform_point(&sx, &sy);
-  static Tween show;
-  static int showRow = -1;
+  float opacity;
   int over = app_ptr_over(0, sy - 40, SB_W, ch + 80);
-  if (showRow != ri) {
-    showRow = ri;
-    tween_set(&show, 0);
+#if SB_PRECISE_POINTER_NAV
+  if (SCR == SCR_HOME)
+    opacity = over ? 1 : 0;
+  else
+#endif
+  {
+    static Tween show;
+    static int showRow = -1;
+    if (showRow != ri) {
+      showRow = ri;
+      tween_set(&show, 0);
+    }
+    tween_to(&show, over ? 1 : 0, 0.18f, EASE_CSS_EASE);
+    tween_tick(&show, app_dt());
+    opacity = show.v;
   }
-  tween_to(&show, over ? 1 : 0, 0.18f, EASE_CSS_EASE);
-  tween_tick(&show, app_dt());
-  if (show.v <= 0.01f)
+  if (opacity <= 0.01f)
     return;
   int rtl = app_rtl();
   const float D = 72;
   float y = cy + ch / 2 - D / 2, step = step_of(r), end = 48 + (col_last(r) + 1) * step - r->off.to;
+#if SB_PRECISE_POINTER_NAV
+  if (SCR == SCR_HOME)
+    end = 96 + col_last(r) * step + card_w(r) - r->off.to;
+#endif
   for (int s = 0; s < 2; s++) {
     int fwd = s == 1;
-    if (fwd ? end <= SB_W - 40 : r->off.to <= 0.5f)
+    float rightEdge = SB_W - 40;
+#if SB_PRECISE_POINTER_NAV
+    if (SCR == SCR_HOME)
+      rightEdge = SB_W + 0.5f;
+#endif
+    if (fwd ? end <= rightEdge : r->off.to <= 0.5f)
       continue;
     float x = fwd != rtl ? SB_W - 20 - D : 20;
     int lit = app_ptr_over(x, sy + (y - cy), D, D);
     hit_act(x, y, D, D, row_page, ri, fwd ? 1 : -1);
-    gfx_opacity_push(show.v);
+    gfx_opacity_push(opacity);
     gfx_rrect(x, y, D, D, D / 2, RGBA(14, 12, 22, lit ? 235 : 190));
     gfx_ring(x, y, D, D, D / 2, 1.5f, WHITE_A(lit ? 120 : 50));
     icon_draw(fwd != rtl ? "k_right" : "k_left", x + 18, y + 18, 36, WHITE_A(lit ? 255 : 210));
@@ -3362,6 +3574,10 @@ static void row_draw(Board *b, Row *r, int ri, float y, int near, float rowA) {
   RowLay L;
   row_lay(b, r, ri, &L);
   float cy = y + 18 + lh + 26, step = step_of(r), off = L.off, cw = card_w(r), ch = card_h(r);
+#if SB_PRECISE_POINTER_NAV
+  if (SCR == SCR_HOME)
+    hit_act(0, y, SB_W, cy + ch - y, home_wheel_area, ri, 0);
+#endif
   int i0 = (int)(off / step) - 1, i1 = (int)((off + SB_W - 48) / step) + 1;
   if (i0 < 0)
     i0 = 0;
@@ -3397,13 +3613,18 @@ static void row_draw(Board *b, Row *r, int ri, float y, int near, float rowA) {
       float sx = 48 + lay_x(&L, i, step);
       rank_draw(i + 1, rtl ? SB_W - sx : sx + rk0 + 34, cy, ch);
     }
+  int loadCol = r->col;
+#if SB_PRECISE_POINTER_NAV
+  if (b->pointerBrowse)
+    loadCol = (int)r->pos.v;
+#endif
   for (int i = i0; i <= i1; i++) {
     float x = 48 + lay_x(&L, i, step) + rk0 + (rem && i >= b->remIdx ? step * (1 - rk) : 0);
     if (rtl)
       x = SB_W - x - cw; /* (the ones after it close the gap) */
-    int load = near && i >= r->col - 2 && i < r->col + 9;
+    int load = near && i >= loadCol - 2 && i < loadCol + 9;
     if (active && i == r->col) {
-      hit_add(rtl ? x - ex : x, cy, cw + ex, ch, card_focus, NULL, ri, i);
+      card_hit(rtl ? x - ex : x, cy, cw + ex, ch, ri, i);
       card_peek(b, r, ri, i, x, cw, 1);
       continue;
     }
@@ -3412,14 +3633,14 @@ static void row_draw(Board *b, Row *r, int ri, float y, int near, float rowA) {
       int hold;
       const CardPrep *cp = row_prep(r, i, load, &hold, NULL);
       float ox = rtl ? x - exi : x, ow = cw + exi, eki = exi / (CARD_OPEN_W - cw);
-      hit_add(ox, cy, ow, ch, card_focus, NULL, ri, i);
+      card_hit(ox, cy, ow, ch, ri, i);
       gfx_rrect(ox, cy, ow, ch, CARD_R, RGB(0x12, 0x12, 0x14));
       card_wide(b, r, &r->items.items[i], cp, x, ox, ow, cy, cw, ch, eki, rtl, 0);
       if (b->cine)
         cine_card_art(&r->items.items[i], ox, cy, ow, ch, eki, rtl);
       continue;
     }
-    hit_add(x, cy, cw, ch, card_focus, NULL, ri, i);
+    card_hit(x, cy, cw, ch, ri, i);
     card_peek(b, r, ri, i, x, cw, 1); /* the focused card is drawn last, over its neighbours as it grows */
     int hold;
     const CardPrep *cp = row_prep(r, i, load, &hold, NULL);
@@ -3538,7 +3759,7 @@ static void row_draw(Board *b, Row *r, int ri, float y, int near, float rowA) {
         if (rtl)
           x = SB_W - x - cw;
         unsigned long long lk = lift_key(r, i);
-        hit_add(x, cy, cw, ch, card_focus, NULL, ri, i);
+        card_hit(x, cy, cw, ch, ri, i);
         card_peek(b, r, ri, i, x, cw, 0);
         lift_begin(lk, on, 0, x, cy, cw, ch, CARD_R);
         GLuint tx = f->cover[0] && near ? img_get_shaped(f->cover, (int)cw, (int)ch, CARD_R, fit) : 0;
@@ -3563,7 +3784,7 @@ static void row_draw(Board *b, Row *r, int ri, float y, int near, float rowA) {
       x = SB_W - x - cw;
     if (x + cw > 0 && x < SB_W) {
       unsigned long long lk = lift_key(r, i);
-      hit_add(x, cy, cw, ch, card_focus, NULL, ri, i);
+      card_hit(x, cy, cw, ch, ri, i);
       card_peek(b, r, ri, i, x, cw, 0);
       if (ca < 1)
         gfx_opacity_push(ca);
@@ -3577,7 +3798,11 @@ static void row_draw(Board *b, Row *r, int ri, float y, int near, float rowA) {
     }
   }
 #if SB_WINDOWED || SB_POINTER
-  if (active && ra > 0.5f)
+  if ((active
+#if SB_PRECISE_POINTER_NAV
+       || SCR == SCR_HOME
+#endif
+       ) && ra > 0.5f)
     row_arrows(b, r, ri, cy, ch);
 #endif
   gfx_offset_pop();
@@ -3632,7 +3857,18 @@ static void board_draw(void) {
     return;
   img_focus_row(b->rowIdx);
   fill_screen_ref();
-  hero_draw(b);
+#if SB_PRECISE_POINTER_NAV
+  if (b->pointerBrowse) {
+    if (home_rows_start(b) > CINE_TOP) {
+      gfx_clip_push(0, CINE_TOP, SB_W, SB_H - CINE_TOP);
+      gfx_offset_push(0, b->hostY.v);
+      hero_draw(b);
+      gfx_offset_pop();
+      gfx_clip_pop();
+    }
+  } else
+#endif
+    hero_draw(b);
   {
     const ColFolder *tf =
         focusOn(b) ? tile_cur(b) : NULL; /* a tile in focus: its logo, or its name, where a title's would be */
@@ -3685,8 +3921,19 @@ static void board_draw(void) {
     }
   }
   float top = lay0(b) ? b->topY.v : ROWS_TOP;
-  gfx_clip_push(0, top, SB_W, SB_H - top);
+  float clipTop = top;
   float sy = spotk(b) ? b->spotY.v : 0, ra0 = spotk(b) ? b->rowsA.v : 1;
+  int browse = 0, anchor = b->rowIdx;
+#if SB_PRECISE_POINTER_NAV
+  if (b->pointerBrowse) {
+    browse = 1;
+    anchor = home_visible_row(b);
+    top = b->pointerBase;
+    clipTop = CINE_TOP;
+    sy = 0;
+  }
+#endif
+  gfx_clip_push(0, clipTop, SB_W, SB_H - clipTop);
   gfx_offset_push(0, b->hostY.v + sy);
   float y = top;
   int vis = 0;
@@ -3703,16 +3950,17 @@ static void board_draw(void) {
       rk = ease_apply(EASE_CSS_EASEOUT, t < 0 ? 0 : t > 1 ? 1 : t);
       rdy = 28 * (1 - rk);
     }
-    int inView = r->a.v > 0.001f && y + b->hostY.v + sy < SB_H && y + h + b->hostY.v + sy > top;
+    int inView = (browse || r->a.v > 0.001f) && y + b->hostY.v + sy < SB_H &&
+                 y + h + b->hostY.v + sy > clipTop;
     img_ctx_row(i);
     if (inView) {
       vis++;
       if (rdy > 0.01f)
         gfx_offset_push(0, rdy);
-      row_draw(b, r, i, y, abs(i - b->rowIdx) <= 3, ra0 * rk * r->a.v);
+      row_draw(b, r, i, y, abs(i - anchor) <= 3, browse ? rk : ra0 * rk * r->a.v);
       if (rdy > 0.01f)
         gfx_offset_pop();
-    } else if (abs(i - b->rowIdx) <= 3) {
+    } else if (abs(i - anchor) <= 3) {
       int c0 = (int)(r->off.v / step_of(r));
       if (abs(i - b->rowIdx) <= 2)
         row_prefetch(r, 2, c0 - 1, c0 + 7);
@@ -3864,6 +4112,9 @@ void board_invalidate(void) {
   boards[0].built = 0;
 }
 void board_invalidate_all(void) {
+#if SB_PRECISE_POINTER_NAV
+  boards[0].pointerBrowse = 0;
+#endif
   for (int i = 0; i < NBOARDS; i++)
     boards[i].built = 0;
 }
@@ -3916,18 +4167,34 @@ int board_saver_items(Item *out, int max) {
 /* where the focused card is (a title page grows out of it) */
 static int board_origin(float *x, float *y) {
   Board *b = cur();
-  if (!b || spotOn(b) || b->rowIdx >= b->n || topNav.active)
+  if (!b)
     return 0;
-  Row *r = &b->rows[b->rowIdx];
-  if (r->col > col_last(r))
+  int row = b->rowIdx, col = -1;
+#if SB_PRECISE_POINTER_NAV
+  if (SCR == SCR_HOME && clickedHomeRow >= 0) {
+    row = clickedHomeRow;
+    col = clickedHomeCol;
+  } else if (b->pointerBrowse)
+    return 0;
+#endif
+  if (row < 0 || row >= b->n || (col < 0 && (spotOn(b) || topNav.active)))
+    return 0;
+  Row *r = &b->rows[row];
+  if (col < 0)
+    col = r->col;
+  if (col > col_last(r))
     return 0;
   float cy = (lay0(b) ? b->topY.v : ROWS_TOP) + b->hostY.v + (spotk(b) ? b->spotY.v : 0);
-  for (int i = 0; i < b->rowIdx; i++)
+#if SB_PRECISE_POINTER_NAV
+  if (b->pointerBrowse)
+    cy = home_rows_start(b);
+#endif
+  for (int i = 0; i < row; i++)
     if (!b->rows[i].hidden)
       cy += row_h(&b->rows[i]);
   RowLay L;
-  row_lay(b, r, b->rowIdx, &L);
-  float cw = card_w(r), ch = card_h(r), cx = 48 + lay_x(&L, r->col, step_of(r)) + (r->rank ? RANK_W : 0);
+  row_lay(b, r, row, &L);
+  float cw = card_w(r), ch = card_h(r), cx = 48 + lay_x(&L, col, step_of(r)) + (r->rank ? RANK_W : 0);
   if (app_rtl())
     cx = SB_W - cx - cw;
   *x = cx + cw / 2;
@@ -3946,6 +4213,9 @@ void board_rebuild(void) {
   b->libVer = lib_version();
   load_catalog_rows(b, b->kind == 1, 0);
   rows_window(b);
+#if SB_PRECISE_POINTER_NAV
+  if (!b->pointerBrowse)
+#endif
   for (int i = 0; i < b->n; i++) {
     slide_row(&b->rows[i]);
     tween_set(&b->rows[i].off, b->rows[i].off.to);

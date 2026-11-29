@@ -312,6 +312,28 @@ static void leave(void) {
   SDL_StopTextInput();
   L.editing = 0;
 }
+static void login_browser(int a, int b);
+
+#if SB_PRECISE_POINTER_NAV
+void login_tab(int reverse) {
+  if (L.done || L.loadingProfiles)
+    return;
+  int order[] = { 3, 4, 0, 1, 2 };
+  int i = 0;
+  while (i < 4 && order[i] != L.zone)
+    i++;
+  do {
+    i = (i + (reverse ? 4 : 1)) % 5;
+  } while ((order[i] == 3 && !nv_configured()) || (order[i] == 4 && !L.qrOk));
+  L.zone = order[i];
+  L.editing = L.zone < 2;
+  if (L.editing)
+    SDL_StartTextInput();
+  else
+    SDL_StopTextInput();
+}
+#endif
+
 static int key(int k) {
   if (L.done)
     return 1;
@@ -377,6 +399,21 @@ static int key(int k) {
     app_quit();
     return 1;
   } /* nowhere to go back to: Back closes the app */
+#if SB_PRECISE_POINTER_NAV
+  if (L.zone == 4) {
+    if (k == K_OK && L.qrOk)
+      login_browser(0, 0);
+    else if (k == K_RIGHT || k == K_DOWN)
+      L.zone = 0;
+    else if (k == K_UP && nv_configured())
+      L.zone = 3;
+    return 1;
+  }
+  if (k == K_LEFT && L.zone < 3 && L.qrOk) {
+    L.zone = 4;
+    return 1;
+  }
+#endif
   if (L.zone == 3) {
     if (k == K_LEFT)
       set_service(0);
@@ -458,8 +495,10 @@ static void tick(float dt) {
         !L.restart.on) { /* the app restarts behind the start screen */
       L.restart.on = 0;
       L.restarting = 2;
+#if !SB_PRECISE_POINTER_NAV
       app_splash_done = 0;
       splash_start(1, L.doneAt);
+#endif
       topNav.idx = NAV_HOME;
       app_go(SCR_HOME, NULL, 1);
       memset(&L, 0, sizeof L);
@@ -552,7 +591,7 @@ static void ph_signin(int a, int b) {
   SDL_StopTextInput();
   do_email();
 }
-static void ph_browser(int a, int b) {
+static void login_browser(int a, int b) {
   (void)a;
   (void)b;
   if (L.link[0] && !plat_open_url(L.link))
@@ -618,12 +657,12 @@ static void draw_phone(void) {
   }
   /* the browser */
   if (L.qrOk) {
-    int pr = touch_pressed(NULL, ph_browser, 0, 0);
+    int pr = touch_pressed(NULL, login_browser, 0, 0);
     gfx_rrect(x, y, W, 50, 12, pr ? WHITE_A(200) : WHITE_A(255));
     const char *bl = T("Sign in with your browser");
     text_draw(bl, SB_W / 2, y + 25 - text_line_height(PH_TX_BODY + 1) / 2.0f, PH_TX_BODY + 1, 700, RGB(18, 18, 20), 0,
               W - 20, ALIGN_CENTER);
-    hit_act(x, y, W, 50, ph_browser, 0, 0);
+    hit_act(x, y, W, 50, login_browser, 0, 0);
     y += 58;
     char c[96];
     snprintf(c, sizeof c, "%s %s", T("Code"), L.code);
@@ -663,6 +702,9 @@ static void draw(void) {
   /* the box: QR half | divider | form half, centred */
   float h2 = text_line_height(40), qrH = h2 + 10 + text_line_height(24) + 26 + 300 + 20 + text_line_height(46) +
                                          (L.stat[0] ? 14 + text_line_height(24) : 0);
+#if SB_PRECISE_POINTER_NAV
+  qrH += 76;
+#endif
   float lin = 18 * 2 + text_line_height(28),
         fH = h2 + 22 + lin + 16 + lin + 16 + 10 + (16 * 2 + text_line_height(29)) + 16 + 28;
   float qrW = 300,
@@ -679,6 +721,10 @@ static void draw(void) {
     if (cw > qrW)
       qrW = cw;
   }
+#if SB_PRECISE_POINTER_NAV
+  const char *browser = T("Sign in with your browser");
+  qrW = fmaxf(qrW, text_width(browser, 26, 600, 0) + 48);
+#endif
   float boxW = qrW + 90 + 1 + 90 + fW, boxH = qrH > fH ? qrH : fH, bx = rtl ? SB_W / 2 - fW - 90 : SB_W / 2 - qrW - 90, by = SB_H / 2 - boxH / 2;
   by -= L.osk.a.v * (osk_height() + 30) / 2; /* the keyboard below: the box moves up to share the screen */
   float doneK =
@@ -721,8 +767,23 @@ static void draw(void) {
     float qx = rtl ? bx + boxW - qrW : bx, qcx = qx + qrW / 2, y = by + (boxH - qrH) / 2;
     gfx_opacity_push(k1 < 0.004f ? 0.004f : k1);
     gfx_offset_push(0, 18 * (1 - k1));
+#if SB_PRECISE_POINTER_NAV
+    text_draw(T("Sign in"), qcx, y, 40, 700, WHITE_A(255), 0, qrW, ALIGN_CENTER);
+    y += h2 + 10;
+    int hover = app_ptr_over(qx, y, qrW, 54);
+    gfx_rrect(qx, y, qrW, 54, 12, WHITE_A(L.qrOk ? (hover ? 235 : 210) : 32));
+    text_draw(browser, qcx, y + (54 - text_line_height(26)) / 2, 26, 600,
+              L.qrOk ? INK : WHITE_A(160), 0, qrW - 20, ALIGN_CENTER);
+    if (L.qrOk) {
+      if (L.zone == 4)
+        gfx_ring(qx - 4, y - 4, qrW + 8, 62, 16, 2, WHITE_A(245));
+      hit_act(qx, y, qrW, 54, login_browser, 0, 0);
+    }
+    y += 76;
+#else
     text_draw(T("Sign in with your phone"), qcx, y, 40, 700, WHITE_A(255), 0, qrW, ALIGN_CENTER);
     y += h2 + 10;
+#endif
     text_draw(T("Scan the code with your camera"), qcx, y, 24, 400, WHITE_A(191), 0, qrW, ALIGN_CENTER);
     y += text_line_height(24) + 26;
     if (L.qrOk)

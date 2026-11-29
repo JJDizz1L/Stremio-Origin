@@ -32,6 +32,7 @@
 #include "screens/board.h"
 #include "screens/login.h"
 #include "screens/splash.h"
+#include "screens/settings.h"
 #include "core/castlink.h"
 #include <SDL2/SDL.h>
 #include "core/form.h"
@@ -1946,7 +1947,7 @@ static void ptr_frame(void) {
   ptr_settle(now);
   const Hit *d = hit_at(PTR.x, PTR.y);
 #if SB_PRECISE_POINTER_NAV
-  if (d && d->nav)
+  if (d && (d->nav || (SCR == SCR_HOME && !app_overlay && d->act && d->focus)))
     return;
 #else
   if (topNav.active && !(d && d->nav))
@@ -2115,7 +2116,8 @@ void app_pointer_leave(void) {
 enum { WHEEL_NONE, WHEEL_HORIZONTAL, WHEEL_VERTICAL };
 
 static void content_wheel(float dx, float dy, float x, float y, int shift) {
-  if (!PTR.wheelAxis || NOW - PTR.wheelAt > 0.4 || PTR.wheelPage != wheelPage || PTR.wheelOverlay != app_overlay ||
+  double pause = SCR == SCR_HOME && !app_overlay ? 0.16 : 0.4;
+  if (!PTR.wheelAxis || NOW - PTR.wheelAt > pause || PTR.wheelPage != wheelPage || PTR.wheelOverlay != app_overlay ||
       PTR.wheelShift != shift) {
     PTR.wheelAxis = fabsf(dx) > fabsf(dy) ? WHEEL_HORIZONTAL : WHEEL_VERTICAL;
     PTR.wheelShift = shift;
@@ -2128,6 +2130,13 @@ static void content_wheel(float dx, float dy, float x, float y, int shift) {
   float delta = PTR.wheelAxis == WHEEL_HORIZONTAL ? dx : dy;
   if (!delta)
     return;
+  if (SCR == SCR_HOME && !app_overlay) {
+    if (PTR.wheelAxis == WHEEL_HORIZONTAL)
+      board_home_wheel(PTR.wheelRow, app_rtl() ? -delta : delta, 0);
+    else
+      board_home_wheel(-1, 0, delta);
+    return;
+  }
   if ((delta > 0 && PTR.wacc < 0) || (delta < 0 && PTR.wacc > 0))
     PTR.wacc = 0;
   PTR.wacc += delta;
@@ -2162,6 +2171,12 @@ void app_pointer_wheel_at(float dx, float dy, float x, float y, int shift) {
     extern void player_wheel(float dy);
     PTR.wheelAxis = 0;
     player_wheel(dy);
+    return;
+  }
+  if (SCR == SCR_SET && !app_overlay) {
+    PTR.wheelAxis = 0;
+    idle_touch();
+    settings_pointer_wheel(x, y, dy);
     return;
   }
   content_wheel(dx, dy, x, y, shift);
@@ -2475,6 +2490,10 @@ static void key_dispatch(int k, int repeat) {
     topnav_key(k);
     return;
   }
+#if SB_PRECISE_POINTER_NAV
+  if (k == K_OK || (k >= K_LEFT && k <= K_DOWN))
+    board_home_keyboard();
+#endif
   if (k == K_OK && screens[SCR] && screens[SCR]->focused) {
     const Item *fi = screens[SCR]->focused();
     if (fi) {
