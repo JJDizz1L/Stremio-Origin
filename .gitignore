@@ -4,3 +4,5 @@ dist/
 .DS_Store
 /packaging/tizen/**/bin/
 /packaging/tizen/**/obj/
+__pycache__/
+*.pyc

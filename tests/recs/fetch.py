@@ -18,7 +18,7 @@ SAMPLE = [  # imdb id, type, days since watched, fraction watched, marked watche
 ]
 
 ap = argparse.ArgumentParser()
-ap.add_argument("dir"); ap.add_argument("--key-file", default=r"C:\Users\sagar\so\.tmdb-key")
+ap.add_argument("dir"); ap.add_argument("--key-file", default=os.environ.get("TMDB_KEY_FILE", os.path.join(os.path.expanduser("~"), ".tmdb-key")))
 ap.add_argument("--region", default="IN"); ap.add_argument("--langs", default="hi,en"); ap.add_argument("--library")
 a = ap.parse_args()
 kf = a.key_file
