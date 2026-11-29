@@ -4,6 +4,7 @@
 #   tools/build-engine.sh tizen -> $BUILD_ROOT/tizen/libsbengine.so (ARMv7 soft-float)
 #   tools/build-engine.sh mac    -> build/mac/libsbengine.dylib    (the Mac preview)
 #   tools/build-engine.sh windows -> $WB/engine/libsbengine.dll    (x64, mingw-w64)
+#   tools/build-engine.sh android-<abi> -> $AB/engine/<abi>/libsbengine.so   (arm64-v8a, armeabi-v7a, x86; where the APK build reads it)
 # Engine: github.com/NuvioMedia/nuvio-engine (GPL-3.0) at a pinned commit, libtorrent 2.0.12, Boost
 # 1.86, plus tools/engine/engine.patch (streaming window that frees far pieces from flash, live rate
 # limits, verified pieces served from disk in 256 KB reads, no UPnP/NAT-PMP, a window that scales down to
@@ -49,7 +50,7 @@ case "$TARGET" in
   webos) ZT="-target arm-linux-gnueabi.${GLIBC:-2.17} -mcpu=cortex_a9-neon -mfloat-abi=softfp"; OUT="$ROOT/build/webos/libsbengine.so"; SYS=Linux; PROC=arm ;;   # soft-float ABI like the app; this compiler drops NEON from the assembler there, so libtorrent takes its portable paths
   tizen) ZT="-target arm-linux-gnueabi.2.24 -mcpu=cortex_a9-neon -mfloat-abi=softfp"; OUT="$BUILD_ROOT/tizen/libsbengine.so"; SYS=Linux; PROC=arm ;;
   mac)   ZT=""; OUT="$ROOT/build/mac/libsbengine.dylib"; SYS=Darwin; PROC=aarch64 ;;
-  android-*) ABI="${TARGET#android-}"; OUT="${ENGINE_OUT:-$ROOT/build/android/$ABI/libsbengine.so}"; NDK="${NDK:-$HOME/android-sdk/ndk/27.2.12479018}"; API="${API:-24}" ;;   # arm64-v8a, armeabi-v7a, x86 (the emulator)
+  android-*) ABI="${TARGET#android-}"; OUT="${ENGINE_OUT:-$AB/engine/$ABI/libsbengine.so}"; NDK="${NDK:-$HOME/android-sdk/ndk/27.2.12479018}"; API="${API:-24}" ;;   # arm64-v8a, armeabi-v7a, x86 (the emulator)
   windows) OUT="${ENGINE_OUT:-${WB:-$HOME/wbuild}/engine/libsbengine.dll}"; SYS=Windows; PROC=x86_64 ;;   # mingw-w64 (posix threads), as the app
   *) echo "unknown target $TARGET"; exit 1 ;;
 esac
