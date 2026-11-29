@@ -720,7 +720,8 @@ static int page_stale(int pg) {
 /* a Shows / Movies page also depends on the "Anime tab" switch (anime is left out of them) */
 static unsigned kind_sig(unsigned sig, int pg, int noAnime) {
   return sig ^ ((unsigned)pg * 0x9e3779b1u) ^ (noAnime ? 0x85ebca6bu : 0) ^
-         (pg == RECS_PG_SHOWS ? 0xc2b2ae35u : 0); /* cached Shows pages predating the two-season gate */
+         (pg == RECS_PG_SHOWS ? 0xc2b2ae35u : 0) /* cached Shows pages predating the two-season gate */
+         ^ (pg != RECS_PG_HOME ? 0x27d4eb2fu : 0); /* tab pages from before they kept the chosen languages' rows */
 }
 static Page *page_load(int pg, unsigned sig, long maxAge) {
   char path[1300], name[220];

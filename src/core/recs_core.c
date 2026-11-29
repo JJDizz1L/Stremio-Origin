@@ -1432,6 +1432,17 @@ static RecRowDef *kind_row(Bld *b, const RecRowDef *home, int nHome, const char 
   snprintf(r->path, sizeof r->path, "%s", path ? path : "");
   return r;
 }
+/* a row in language L. A language the user chose keeps its row on the tab even when Home has the same one (Home puts
+   each chosen language in its first rows, so skipping them left the tabs without any: they did not change with the
+   languages); it ranks a little lower there, so the tab's own rows come first. A language worked out from the
+   history skips Home's rows as before. NULL when skipped or full */
+static RecRowDef *kind_row_lang(Bld *b, const RecRowDef *home, int nHome, const RecLang *L, const char *key,
+                                const char *path, int fam, char kind, double aff) {
+  int onHome = home_has(home, nHome, key, path);
+  if (onHome && !(L->pick > 0))
+    return NULL;
+  return kind_row(b, NULL, 0, key, path, fam, kind, 0, L->code, aff - (onHome ? 0.15 : 0), RECS_AGE_LIST);
+}
 /* the kind's genres with the taste's weight, best first (a film genre counts for the series genre that holds it and the
    other way round: the carry-over of a thin history). Returns the count */
 static int kind_genre_order(const Bld *b, char kind, int *ids, double *w) {
@@ -1506,9 +1517,11 @@ int recs_rows_build_kind(const RecRowCtx *cx, char kind, const RecRowDef *home, 
     size_t o = 0;
     for (int q = 0; q < 3 && q < ngn && gw[q] > 0; q++)
       o += (size_t)snprintf(gs + o, sizeof gs - o, "%s%d", q ? "|" : "", gid[q]);
-    snprintf(path, sizeof path, "/discover/%s?with_genres=%s%s&sort_by=popularity.desc&vote_count.gte=200", kn, gs,
-             excl(b));
-    snprintf(key, sizeof key, "tp|%c|%s|%d", kind, gs, b->likesAnim);
+    /* a chosen main language: in that language (a thin history of the kind says little about it) */
+    const char *ml = cx->nlangs > 0 && cx->langs[0].pick > 0 ? cx->langs[0].code : "";
+    snprintf(path, sizeof path, "/discover/%s?with_genres=%s%s&sort_by=popularity.desc&vote_count.gte=%d%s%s", kn, gs,
+             excl(b), ml[0] && strcmp(ml, "en") ? vmin(ml, 200) : 200, ml[0] ? "&with_original_language=" : "", ml);
+    snprintf(key, sizeof key, "tp|%c|%s|%d%s%s", kind, gs, b->likesAnim, ml[0] ? "|" : "", ml);
     if ((r = kind_row(b, NULL, 0, key, path, RF_PERSONAL, kind, RECS_F_KEEP, NULL, 2.0, RECS_AGE_LIST)))
       snprintf(r->title, sizeof r->title, "%s", trs(b, "Top picks for you"));
   }
@@ -1544,67 +1557,120 @@ int recs_rows_build_kind(const RecRowCtx *cx, char kind, const RecRowDef *home, 
       snprintf(r->title, sizeof r->title, "%s", trs(b, "Binge-worthy series"));
   }
 
-  /* 5. language rows: new, acclaimed, gems, language x genre (the same keys as Home's, so a row Home built is
-     skipped and a cached answer is shared) */
-  for (int li = 0; li < cx->nlangs; li++) {
-    const RecLang *L = &cx->langs[li];
-    const char *ln = recs_lang_name(L->code);
-    if (!ln)
-      continue;
-    char lname[48];
-    snprintf(lname, sizeof lname, "%s", trs(b, ln));
-    int en = !strcmp(L->code, "en");
-    double sh = recs_taste_lang(t, L->code);
-    if (sh < L->pick)
-      sh = L->pick;
-    int second = L->pick > 0 && L->pick < 1;
-    snprintf(key, sizeof key, "nw|%s|%c|%d", L->code, kind, b->likesAnim);
-    if (tv)
-      snprintf(
-          path, sizeof path,
-          "/discover/tv?with_original_language=%s%s&sort_by=popularity.desc&first_air_date.gte=%s&first_air_date.lte=%s",
-          L->code, excl(b), ago200, b->d0);
-    else
-      snprintf(
-          path, sizeof path,
-          "/discover/movie?with_original_language=%s%s&sort_by=popularity.desc&primary_release_date.gte=%s&primary_release_date.lte=%s",
-          L->code, excl(b), ago120, b->d0);
-    if ((r = kind_row(b, home, nHome, key, path, RF_NEW, kind, 0, L->code, sh * 0.6 + 0.25, RECS_AGE_LIST)))
-      fmt_title(b, r->title, sizeof r->title, tv ? "New %s series" : "New %s films", lname);
-    snprintf(key, sizeof key, tv ? "act|%s|%d" : "ac|%s|%d", L->code, b->likesAnim);
-    snprintf(path, sizeof path, "/discover/%s?with_original_language=%s%s&sort_by=vote_average.desc&vote_count.gte=%d",
-             kn, L->code, excl(b), en ? (tv ? 1500 : 3000) : vmin(L->code, tv ? 100 : 150));
-    if ((r = kind_row(b, home, nHome, key, path, RF_ACCLAIM, kind, 0, L->code, sh * 0.7 + 0.1, RECS_AGE_LIST)))
-      fmt_title(b, r->title, sizeof r->title, tv ? "The best-rated %s series" : "The best-rated %s films", lname);
-    int extra = L->pick > 0 && L->pick < 0.6f; /* chosen third or later: the short set */
-    if (L->strong && !extra) {
-      snprintf(key, sizeof key, tv ? "gemt|%s|%d" : "gem|%s|%d", L->code, b->likesAnim);
-      snprintf(path, sizeof path,
-               "/discover/%s?with_original_language=%s%s&sort_by=vote_average.desc&vote_count.gte=%d&vote_count.lte=%d",
-               kn, L->code, excl(b), en ? (tv ? 150 : 300) : vmin(L->code, tv ? 20 : 30),
-               en ? (tv ? 1000 : 1500) : vmin(L->code, 150));
-      if ((r = kind_row(b, home, nHome, key, path, RF_GEMS, kind, 0, L->code, sh * 0.5 + 0.1, RECS_AGE_LIST)))
-        fmt_title(b, r->title, sizeof r->title, tv ? "%s series you may have missed" : "%s films you may have missed",
-                  lname);
-    }
-    int ngen = extra ? 1 : L->strong ? (second ? (low ? 2 : 3) : (low ? 3 : 4)) : (low ? 1 : 2), done = 0;
-    double gtop = ngn && gw[0] > 0 ? gw[0] : 1;
-    for (int q = 0; q < ngn && done < ngen; q++) {
-      const char *pat = NULL;
-      for (int i = 0; i < NLG && !pat; i++)
-        if ((tv ? LG[i].tv : LG[i].movie) == gid[q])
-          pat = tv ? LG[i].tpat : LG[i].mpat;
-      if (!pat)
-        continue;
-      snprintf(key, sizeof key, "lg|%s|%c|%d|%d", L->code, kind, gid[q], b->likesAnim);
-      snprintf(path, sizeof path,
-               "/discover/%s?with_original_language=%s&with_genres=%d%s&sort_by=popularity.desc&vote_count.gte=%d", kn,
-               L->code, gid[q], excl(b), en ? 200 : vmin(L->code, 15));
-      done++; /* (a row Home has still counts: the next genre is not pulled in to replace it) */
-      if ((r = kind_row(b, home, nHome, key, path, RF_LANG_GENRE, kind, 0, L->code, sh * (gw[q] / gtop) * kfit + 0.2,
-                        RECS_AGE_LIST)))
-        fmt_title(b, r->title, sizeof r->title, pat, lname);
-    }
+  /* 5. language rows, in three rounds over the languages, so that with many languages each gets its first rows before
+     any gets more, and the rows after them (genres, services, moods) keep room:
+       (0) new, best-rated
+       (1) gems, language x genre for the language's first genres of the taste
+       (2) the tab's own rows (Home never has them): popular of all time, the hits of the last two years, and more of
+           the taste's genres in the language
+     (0) and (1) have Home's keys: a cached answer is shared, and a chosen language keeps them (kind_row_lang) */
+  {
+    const int start = b->n, cap = low ? 15 : 26;
+    const double gtop = ngn && gw[0] > 0 ? gw[0] : 1;
+    char ago730[12];
+    ymd(cx->today - 730, ago730);
+#define LROOM (b->n - start < cap)
+    for (int round = 0; round < 3; round++)
+      for (int li = 0; li < cx->nlangs && LROOM; li++) {
+        const RecLang *L = &cx->langs[li];
+        const char *ln = recs_lang_name(L->code);
+        if (!ln)
+          continue;
+        char lname[48];
+        snprintf(lname, sizeof lname, "%s", trs(b, ln));
+        int en = !strcmp(L->code, "en");
+        double sh = recs_taste_lang(t, L->code);
+        if (sh < L->pick)
+          sh = L->pick;
+        int second = L->pick > 0 && L->pick < 1;
+        int extra = L->pick > 0 && L->pick < 0.6f; /* chosen third or later: the short set */
+        int ngen = extra ? 1 : L->strong ? (second ? (low ? 2 : 3) : (low ? 3 : 4)) : (low ? 1 : 2);
+        int more = extra || !L->strong ? 0 : low ? 1 : 2; /* round 2: genres past Home's */
+        int ug[24], nu = 0;
+        const char *up[24];
+        for (int q = 0; q < ngn && nu < 24; q++) {
+          const char *pat = NULL;
+          for (int i = 0; i < NLG && !pat; i++)
+            if ((tv ? LG[i].tv : LG[i].movie) == gid[q])
+              pat = tv ? LG[i].tpat : LG[i].mpat;
+          if (pat) {
+            ug[nu] = q;
+            up[nu++] = pat;
+          }
+        }
+        if (round == 0) {
+          snprintf(key, sizeof key, "nw|%s|%c|%d", L->code, kind, b->likesAnim);
+          if (tv)
+            snprintf(
+                path, sizeof path,
+                "/discover/tv?with_original_language=%s%s&sort_by=popularity.desc&first_air_date.gte=%s&first_air_date.lte=%s",
+                L->code, excl(b), ago200, b->d0);
+          else
+            snprintf(
+                path, sizeof path,
+                "/discover/movie?with_original_language=%s%s&sort_by=popularity.desc&primary_release_date.gte=%s&primary_release_date.lte=%s",
+                L->code, excl(b), ago120, b->d0);
+          if ((r = kind_row_lang(b, home, nHome, L, key, path, RF_NEW, kind, sh * 0.6 + 0.25)))
+            fmt_title(b, r->title, sizeof r->title, tv ? "New %s series" : "New %s films", lname);
+          snprintf(key, sizeof key, tv ? "act|%s|%d" : "ac|%s|%d", L->code, b->likesAnim);
+          snprintf(path, sizeof path,
+                   "/discover/%s?with_original_language=%s%s&sort_by=vote_average.desc&vote_count.gte=%d", kn,
+                   L->code, excl(b), en ? (tv ? 1500 : 3000) : vmin(L->code, tv ? 100 : 150));
+          if (LROOM && (r = kind_row_lang(b, home, nHome, L, key, path, RF_ACCLAIM, kind, sh * 0.7 + 0.1)))
+            fmt_title(b, r->title, sizeof r->title, tv ? "The best-rated %s series" : "The best-rated %s films",
+                      lname);
+        } else if (round == 1) {
+          if (L->strong && !extra) {
+            snprintf(key, sizeof key, tv ? "gemt|%s|%d" : "gem|%s|%d", L->code, b->likesAnim);
+            snprintf(
+                path, sizeof path,
+                "/discover/%s?with_original_language=%s%s&sort_by=vote_average.desc&vote_count.gte=%d&vote_count.lte=%d",
+                kn, L->code, excl(b), en ? (tv ? 150 : 300) : vmin(L->code, tv ? 20 : 30),
+                en ? (tv ? 1000 : 1500) : vmin(L->code, 150));
+            if ((r = kind_row_lang(b, home, nHome, L, key, path, RF_GEMS, kind, sh * 0.5 + 0.1)))
+              fmt_title(b, r->title, sizeof r->title,
+                        tv ? "%s series you may have missed" : "%s films you may have missed", lname);
+          }
+          for (int k = 0; k < nu && k < ngen && LROOM; k++) {
+            int q = ug[k];
+            snprintf(key, sizeof key, "lg|%s|%c|%d|%d", L->code, kind, gid[q], b->likesAnim);
+            snprintf(path, sizeof path,
+                     "/discover/%s?with_original_language=%s&with_genres=%d%s&sort_by=popularity.desc&vote_count.gte=%d",
+                     kn, L->code, gid[q], excl(b), en ? 200 : vmin(L->code, 15));
+            if ((r = kind_row_lang(b, home, nHome, L, key, path, RF_LANG_GENRE, kind,
+                                   sh * (gw[q] / gtop) * kfit + 0.2)))
+              fmt_title(b, r->title, sizeof r->title, up[k], lname);
+          }
+        } else {
+          snprintf(key, sizeof key, "pp|%s|%c|%d", L->code, kind, b->likesAnim);
+          snprintf(path, sizeof path,
+                   "/discover/%s?with_original_language=%s%s&sort_by=popularity.desc&vote_count.gte=%d", kn, L->code,
+                   excl(b), en ? (tv ? 500 : 1000) : vmin(L->code, tv ? 40 : 80));
+          if ((r = kind_row_lang(b, home, nHome, L, key, path, RF_ACCLAIM, kind, sh * 0.55 + 0.2)))
+            fmt_title(b, r->title, sizeof r->title, tv ? "Popular %s series" : "Popular %s films", lname);
+          if (!extra && LROOM) {
+            const char *df = tv ? "first_air_date" : "primary_release_date";
+            snprintf(key, sizeof key, "rh|%s|%c|%d", L->code, kind, b->likesAnim);
+            snprintf(path, sizeof path,
+                     "/discover/%s?with_original_language=%s%s&sort_by=popularity.desc&vote_count.gte=%d&%s.gte=%s&%s.lte=%s",
+                     kn, L->code, excl(b), en ? (tv ? 100 : 300) : vmin(L->code, tv ? 10 : 25), df, ago730, df, b->d0);
+            if ((r = kind_row_lang(b, home, nHome, L, key, path, RF_NEW, kind, sh * 0.6 + 0.15)))
+              fmt_title(b, r->title, sizeof r->title,
+                        tv ? "%s series from the last two years" : "%s hits from the last two years", lname);
+          }
+          for (int k = ngen; k < nu && k < ngen + more && LROOM; k++) {
+            int q = ug[k];
+            snprintf(key, sizeof key, "lg|%s|%c|%d|%d", L->code, kind, gid[q], b->likesAnim);
+            snprintf(path, sizeof path,
+                     "/discover/%s?with_original_language=%s&with_genres=%d%s&sort_by=popularity.desc&vote_count.gte=%d",
+                     kn, L->code, gid[q], excl(b), en ? 200 : vmin(L->code, 15));
+            if ((r = kind_row_lang(b, home, nHome, L, key, path, RF_LANG_GENRE, kind,
+                                   sh * (gw[q] / gtop) * kfit + 0.15)))
+              fmt_title(b, r->title, sizeof r->title, up[k], lname);
+          }
+        }
+      }
+#undef LROOM
   }
 
   /* 6. one row per genre of the kind, taste order ("Popular crime series") */
@@ -1689,16 +1755,17 @@ int recs_rows_build_kind(const RecRowCtx *cx, char kind, const RecRowDef *home, 
     if (sh < L->pick)
       sh = L->pick;
     const char *df = tv ? "first_air_date" : "primary_release_date";
-    for (int dec = 2000; ln && dec >= 1990; dec -= 10) {
+    for (int dec = 2010; ln && dec >= 1990; dec -= 10) { /* (the 2010s: the tab's own, Home stops at 2000) */
       snprintf(key, sizeof key, tv ? "dct|%s|%d|%d" : "dc|%s|%d|%d", L->code, dec, b->likesAnim);
       snprintf(
           path, sizeof path,
           "/discover/%s?with_original_language=%s%s&sort_by=popularity.desc&vote_count.gte=%d&%s.gte=%d-01-01&%s.lte=%d-12-31",
           kn, L->code, excl(b), en ? 300 : vmin(L->code, 20), df, dec, df, dec + 9);
-      if ((r = kind_row(b, home, nHome, key, path, RF_DECADE, kind, 0, L->code,
-                        sh * 0.5 + 0.1 - (dec == 1990 ? 0.05 : 0), RECS_AGE_LIST))) {
-        const char *pat = tv ? (dec == 2000 ? "%s series from the 2000s" : "%s series from the 1990s")
-                             : (dec == 2000 ? "%s films from the 2000s" : "%s films from the 1990s");
+      if ((r = kind_row_lang(b, home, nHome, L, key, path, RF_DECADE, kind,
+                             sh * 0.5 + 0.1 - (dec == 1990 ? 0.05 : 0)))) {
+        const char *pat = dec == 2010   ? (tv ? "%s series from the 2010s" : "%s films from the 2010s")
+                          : dec == 2000 ? (tv ? "%s series from the 2000s" : "%s films from the 2000s")
+                                        : (tv ? "%s series from the 1990s" : "%s films from the 1990s");
         fmt_title(b, r->title, sizeof r->title, pat, lname);
       }
     }

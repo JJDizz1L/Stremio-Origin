@@ -959,6 +959,123 @@ static void t_kind(void) {
   free(home);
   free(d);
 }
+/* the tab's rows (built, then placed by recs_page_build) for chosen languages main / second; Home's rows are all its
+   candidates (the most it could take from the tab). Returns the page's row count; d / in / pg hold the result */
+static RecCand g_kc[60][RECS_ROW_CARDS];
+static int kind_chosen_page(const RecSeedX *seeds, int ns, const RecTaste *t, const RecLang *L, int nl, char kind,
+                            int low, RecRowDef *home, int *nh, RecRowDef *d, int *nd, RecRowIn *in, RecPage *pg) {
+  RecRowCtx cx = mkctx(L, nl, t, seeds, ns, "IN", "2026-11-29");
+  cx.regionName = "India";
+  cx.lowMem = low;
+  *nh = recs_rows_build(&cx, home, 160);
+  *nd = recs_rows_build_kind(&cx, kind, home, *nh, d, low ? 26 : 44);
+  for (int i = 0; i < *nd; i++) {
+    for (int j = 0; j < RECS_ROW_CARDS; j++) {
+      int id = 20000 + i * 37 + j;
+      char tt[24];
+      snprintf(tt, sizeof tt, "K%d", id);
+      mk(&g_kc[i][j], id, kind, tt, d[i].lang[0] ? d[i].lang : "en", 18, 35, 7.2, 400, "2024-05-05");
+    }
+    in[i].def = &d[i];
+    in[i].cards = g_kc[i];
+    in[i].n = RECS_ROW_CARDS;
+  }
+  RecPageCtx pc = { .taste = t,
+                    .today = recs_days("2026-11-29"),
+                    .maxRows = low ? 20 : 36,
+                    .langs = L,
+                    .nlangs = nl,
+                    .kind = kind };
+  return recs_page_build(&pc, in, *nd, pg);
+}
+/* Shows / Movies follow the languages chosen in Settings: their language rows stay even when Home has the same ones,
+   they have rows of their own Home never has, and many languages do not crowd out the genre rows */
+static void t_kind_chosen(void) {
+  static RecSeedX seeds[8];
+  static RecCand rb[8][20], sb[8][20];
+  static RecTaste t;
+  static RecRowDef home[160], d[60];
+  static RecRowIn in[60];
+  static RecPage pg;
+  for (int i = 0; i < 8; i++) {
+    mkseed(&seeds[i], 100 + i, i < 5 ? 'm' : 't', "Seed", "en", i < 5 ? 28 : 18, i % 2 ? 35 : 10749, 1.0 - i * 0.1,
+           3 + i * 4);
+    for (int j = 0; j < 20; j++) {
+      mk(&rb[i][j], 1000 + i * 40 + j, seeds[i].kind, "r", "en", 18, 0, 7, 300, "2025-05-05");
+      mk(&sb[i][j], 5000 + i * 40 + j, seeds[i].kind, "s", "en", 18, 0, 7, 300, "2025-05-05");
+    }
+    seeds[i].recs = rb[i];
+    seeds[i].nrecs = 20;
+    seeds[i].sim = sb[i];
+    seeds[i].nsim = 20;
+  }
+  recs_taste_build(seeds, 8, &t);
+  const char *mains[2] = { "hi", "ta" };
+  for (int k = 0; k < 2; k++) {
+    char kind = k ? 't' : 'm';
+    for (int m = 0; m < 2; m++) {
+      RecLang L[2] = { { "", 1, 1.0f }, { "en", 1, 0.6f } };
+      snprintf(L[0].code, sizeof L[0].code, "%s", mains[m]);
+      const char *other = mains[!m];
+      int nh, nd, rows = kind_chosen_page(seeds, 8, &t, L, 2, kind, 0, home, &nh, d, &nd, in, &pg);
+      int mine = 0, wrong = 0, own = 0, dupHome = 0, dupSelf = 0, gn = 0;
+      for (int i = 0; i < nd; i++) {
+        mine += !strcmp(d[i].lang, mains[m]);
+        wrong += !strcmp(d[i].lang, other);
+        own += !strncmp(d[i].key, "pp|", 3) || !strncmp(d[i].key, "rh|", 3);
+        gn += !strncmp(d[i].key, "gn|", 3);
+        for (int j = 0; j < i; j++)
+          dupSelf += !strcmp(d[i].key, d[j].key);
+        if (!d[i].lang[0])
+          for (int j = 0; j < nh; j++)
+            dupHome += !strcmp(d[i].key, home[j].key) || (d[i].path[0] && !strcmp(d[i].path, home[j].path));
+      }
+      CHECK(mine >= 6 && !wrong, "tab %c, main %s: %d rows in it, none in %s (%d)", kind, mains[m], mine, other, wrong);
+      CHECK(own >= 4, "tab %c, main %s: rows of its own (popular, last two years) for both languages (%d)", kind,
+            mains[m], own);
+      CHECK(!dupSelf && !dupHome, "tab %c, main %s: no row twice (%d), no language-free row of Home's (%d)", kind,
+            mains[m], dupSelf, dupHome);
+      CHECK(gn >= 6, "tab %c, main %s: the genre rows keep their room (%d)", kind, mains[m], gn);
+      /* what reaches the screen */
+      int early = 0, onPage = 0, otherOn = 0;
+      for (int r = 0; r < rows; r++) {
+        const char *lg = in[pg.rows[r].in].def->lang;
+        early += r < 8 && !strcmp(lg, mains[m]);
+        onPage += !strcmp(lg, mains[m]);
+        otherOn += !strcmp(lg, other);
+      }
+      CHECK(rows >= 20 && early >= 1 && onPage >= 5 && !otherOn,
+            "tab %c page, main %s: %d of %d rows in it (%d in the first 8), none in %s", kind, mains[m], onPage, rows,
+            early, other);
+    }
+    /* eight chosen languages: each has a row on the tab, and genre rows still come after them (small TV too) */
+    for (int low = 0; low < 2; low++) {
+      static const char *C8[8] = { "hi", "ta", "te", "ml", "kn", "bn", "mr", "en" };
+      RecLang L8[8];
+      for (int i = 0; i < 8; i++) {
+        snprintf(L8[i].code, sizeof L8[i].code, "%s", C8[i]);
+        L8[i].strong = 1;
+        L8[i].pick = recs_lang_pick(i);
+      }
+      int nh, nd;
+      kind_chosen_page(seeds, 8, &t, L8, 8, kind, low, home, &nh, d, &nd, in, &pg);
+      int each = 0, gn = 0, langRows = 0;
+      for (int i = 0; i < 8; i++) {
+        int got = 0;
+        for (int q = 0; q < nd; q++)
+          got += !strcmp(d[q].lang, C8[i]);
+        each += got > 0;
+      }
+      for (int q = 0; q < nd; q++) {
+        gn += !strncmp(d[q].key, "gn|", 3);
+        langRows += d[q].lang[0] != 0;
+      }
+      CHECK(each == 8 && gn >= (low ? 2 : 6) && langRows <= (low ? 15 : 26) + 3,
+            "tab %c, 8 languages%s: %d of 8 have rows, %d language rows, %d genre rows", kind, low ? " (small TV)" : "",
+            each, langRows, gn);
+    }
+  }
+}
 static void t_byw_top(void) {
   RecSeedX s;
   RecCand rec[20], sim[20], own[20], out[40];
@@ -1338,6 +1455,7 @@ static void home_synthetic(void) {
   t_taste_langs();
   t_rows();
   t_kind();
+  t_kind_chosen();
   t_byw_top();
   t_page();
 }
