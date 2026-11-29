@@ -786,9 +786,11 @@ static Scr chipScr(int i) {
 static int chipCur(int i) {
   return tab_of(tab_scr()) == i;
 }
+#if !SB_PRECISE_POINTER_NAV
 static int chipFocused(int i) {
   return topNav.active && topNav.idx == i && !update_pill_focused() && !profpanel_is_open();
 } /* the notice holds the highlight while it has it */
+#endif
 static void topnav_layout(void) {
   float pad = 36, w[NAV_N] = { 0 }, tot = 0;
   catVis = app_catalogue_on();
@@ -847,7 +849,15 @@ static void topnav_paint(void) {
     topNav.pillShown = 0;
   }
 }
+#if SB_PRECISE_POINTER_NAV
+static int contentWheel;
+static unsigned wheelPage;
+#endif
 void topnav_focus(void) {
+#if SB_PRECISE_POINTER_NAV
+  if (contentWheel)
+    return;
+#endif
   topNav.active = 1;
   if (topNav.idx < 0 || topNav.idx > NAV_LIB || !chipOn(topNav.idx))
     topNav.idx = NAV_HOME; /* Settings has no item: up from it lands on Home */
@@ -974,6 +984,9 @@ void topnav_tick(float dt) {
 }
 static void chip_focus(int i, int b) {
   (void)b;
+#if SB_PRECISE_POINTER_NAV
+  (void)i; /* its hit identity is used to draw the hover outline */
+#else
   if (i == NAV_SET)
     return; /* the picture: a ring while pointed at (drawn), the panel on a click */
   if (!topNav.active || topNav.idx != i) {
@@ -982,6 +995,7 @@ static void chip_focus(int i, int b) {
     topNav.idx = i;
     topnav_paint();
   }
+#endif
 }
 static void chip_act(int i, int b) {
   (void)b;
@@ -1067,40 +1081,59 @@ void topnav_draw(void) {
   } /* rows under the bar: a soft dark fade at the top keeps the words readable (none over the billboard at rest) */
   float nx = nudge_x(&topNav.nudge), ny = nudge_y(&topNav.nudge);
   if (!signin) {
-    /* the page you are on, the focus elsewhere: a dark grey pill */
-    static Tween mk[NAV_LIB + 1], em[NAV_LIB + 1];
+    /* the page you are on: a dark grey pill */
+    static Tween mk[NAV_LIB + 1];
+#if !SB_PRECISE_POINTER_NAV
+    static Tween em[NAV_LIB + 1];
+#endif
     for (int i = 0; i <= NAV_LIB; i++) {
       if (!chipOn(i))
         continue;
+#if SB_PRECISE_POINTER_NAV
+      tween_to(&mk[i], chipCur(i) ? 1 : 0, 0.2f, EASE_CSS_EASE);
+#else
       tween_to(&mk[i], chipCur(i) && !topNav.active ? 1 : 0, 0.2f, EASE_CSS_EASE);
+#endif
       tween_tick(&mk[i], DT);
       if (mk[i].v > 0.01f)
         gfx_rrect(topNav.chipX[i], BAR_Y - BAR_H / 2, topNav.chipW[i], BAR_H, BAR_H / 2, WHITE_A((int)(46 * mk[i].v)));
     }
-    /* the focus: one flat light pill gliding between the items */
+    /* keyboard focus glides between items */
     float pa = topNav.pill.v;
     if (pa > 0.001f) {
       gfx_offset_push(nx, ny);
+#if SB_PRECISE_POINTER_NAV
+      gfx_ring(topNav.px.v, BAR_Y - BAR_H / 2, topNav.pw.v, BAR_H, BAR_H / 2, 3, WHITE_A((int)(235 * pa)));
+#else
       gfx_rrect(topNav.px.v, BAR_Y - BAR_H / 2, topNav.pw.v, BAR_H, BAR_H / 2, col_alpha(PILL_ON, pa));
+#endif
       gfx_offset_pop();
     }
     for (int i = 0; i <= NAV_LIB; i++) {
       if (!chipOn(i))
         continue;
+      float x = topNav.chipX[i], w = topNav.chipW[i];
+#if SB_PRECISE_POINTER_NAV
+      uint32_t col = WHITE_A(chipCur(i) ? 255 : 230);
+      if (app_ptr_hovers(chip_focus, i))
+        gfx_ring(x, BAR_Y - BAR_H / 2, w, BAR_H, BAR_H / 2, 1.5f, WHITE_A(175));
+#else
       int f = chipFocused(i);
       tween_to(&em[i], f ? 1 : 0, 0.2f, EASE_CSS_EASE);
       tween_tick(&em[i], DT); /* the words go dark as the pill arrives under them */
       uint32_t rest = chipCur(i) && !topNav.active ? WHITE_A(255) : WHITE_A(230);
       uint32_t col = col_mix(rest, INK_ON, em[i].v);
-      float x = topNav.chipX[i], w = topNav.chipW[i];
       if (f)
         gfx_offset_push(nx, ny);
+#endif
       if (i == NAV_SEARCH)
         icon_draw("nav_search", x + (w - 32) / 2, BAR_Y - 16, 32, col);
       else
         text_draw(chipLabel(i), x + w / 2, BAR_Y - text_line_height(tabPx) / 2.0f, tabPx, 500, col, 0, 0, ALIGN_CENTER);
+#if !SB_PRECISE_POINTER_NAV
       if (f)
         gfx_offset_pop();
+#endif
     }
     /* the start: a notice out of the picture, then the picture, its caret and (an update waiting) a dot */
     float px = topNav.chipX[NAV_SET], py = BAR_Y - PIC_D / 2, nk = update_dot_hide();
@@ -1501,6 +1534,9 @@ void app_touch(void) {
 static Scr colorFrom;
 static int colorFromSet;
 void app_go(Scr s, const void *params, int noStack) {
+#if SB_PRECISE_POINTER_NAV
+  wheelPage++;
+#endif
   idle_touch();
   if (!noStack && SCR != s) {
     float ox, oy;
@@ -1789,6 +1825,11 @@ static struct {
   double tremAt;
   int dirty, hold;
   float wacc, waccX;
+#if SB_PRECISE_POINTER_NAV
+  int wheelAxis, wheelRow, wheelShift;
+  unsigned wheelPage;
+  const Screen *wheelOverlay;
+#endif
   Hit over;
   int hasOver;
 } PTR;
@@ -1847,6 +1888,7 @@ static int ptr_tremor(double now) {
   float dx = PTR.x - PTR.ax, dy = PTR.y - PTR.ay;
   return dx * dx + dy * dy < PTR_ARROW_DIST * PTR_ARROW_DIST;
 }
+#if !SB_PRECISE_POINTER_NAV
 static void ptr_nav_back(void) {
   if (topNav.want >= 0)
     return;
@@ -1856,6 +1898,7 @@ static void ptr_nav_back(void) {
     topnav_paint();
   }
 }
+#endif
 static void ptr_keep(const Hit *h) {
   PTR.hv = *h;
   PTR.hasHv = 1;
@@ -1902,8 +1945,13 @@ static void ptr_frame(void) {
     return; /* pressed: a hand's tremble must not move the press onto the next card */
   ptr_settle(now);
   const Hit *d = hit_at(PTR.x, PTR.y);
+#if SB_PRECISE_POINTER_NAV
+  if (d && d->nav)
+    return;
+#else
   if (topNav.active && !(d && d->nav))
     ptr_nav_back();
+#endif
   if (!d || !d->focus || (PTR.hasHv && hit_same(d, &PTR.hv)))
     return;
   if (PTR.movedAt && now - PTR.movedAt < PTR_SETTLE) {
@@ -1957,7 +2005,11 @@ float app_fs_button(float right, float cy) {
 #endif
 }
 void app_pointer_move(float x, float y) {
+#if SB_PRECISE_POINTER_NAV
+  if (PTR.on && x == PTR.x && y == PTR.y)
+#else
   if (x == PTR.x && y == PTR.y)
+#endif
     return;
   PTR.x = x;
   PTR.y = y;
@@ -2054,7 +2106,72 @@ static void wheel_step(int k) {
   key_core(app_mirror_key(k), 1, 0);
   key_core(k, 0, 0);
 }
+#if SB_PRECISE_POINTER_NAV
+void app_pointer_leave(void) {
+  ptr_hide();
+  PTR.hasOver = PTR.dirty = PTR.wheelAxis = 0;
+}
+
+enum { WHEEL_NONE, WHEEL_HORIZONTAL, WHEEL_VERTICAL };
+
+static void content_wheel(float dx, float dy, float x, float y, int shift) {
+  if (!PTR.wheelAxis || NOW - PTR.wheelAt > 0.4 || PTR.wheelPage != wheelPage || PTR.wheelOverlay != app_overlay ||
+      PTR.wheelShift != shift) {
+    PTR.wheelAxis = fabsf(dx) > fabsf(dy) ? WHEEL_HORIZONTAL : WHEEL_VERTICAL;
+    PTR.wheelShift = shift;
+    PTR.wacc = 0;
+    PTR.wheelPage = wheelPage;
+    PTR.wheelOverlay = app_overlay;
+    PTR.wheelRow = PTR.wheelAxis == WHEEL_HORIZONTAL && !app_overlay ? board_wheel_row(x, y) : -1;
+  }
+  PTR.wheelAt = NOW;
+  float delta = PTR.wheelAxis == WHEEL_HORIZONTAL ? dx : dy;
+  if (!delta)
+    return;
+  if ((delta > 0 && PTR.wacc < 0) || (delta < 0 && PTR.wacc > 0))
+    PTR.wacc = 0;
+  PTR.wacc += delta;
+  for (int i = 0; i < 3 && fabsf(PTR.wacc) >= 0.999f; i++) {
+    int dir = PTR.wacc > 0 ? 1 : -1;
+    PTR.wacc -= dir;
+    if (PTR.wheelAxis == WHEEL_HORIZONTAL) {
+      board_wheel_step(PTR.wheelRow, dir);
+    } else {
+      if (!app_overlay && topNav.active) {
+        topnav_flush(1);
+        topnav_leave();
+      }
+      contentWheel = 1;
+      wheel_step(dir > 0 ? K_UP : K_DOWN);
+      contentWheel = 0;
+    }
+    if (PTR.wheelPage != wheelPage || PTR.wheelOverlay != app_overlay) {
+      PTR.wheelAxis = 0;
+      return;
+    }
+  }
+  if (fabsf(PTR.wacc) >= 1)
+    PTR.wacc = fmodf(PTR.wacc, 1);
+}
+
+void app_pointer_wheel_at(float dx, float dy, float x, float y, int shift) {
+  if ((!dx && !dy) || saver_on())
+    return;
+  lastIn = NOW;
+  if (player_open()) {
+    extern void player_wheel(float dy);
+    PTR.wheelAxis = 0;
+    player_wheel(dy);
+    return;
+  }
+  content_wheel(dx, dy, x, y, shift);
+}
+#endif
+
 void app_pointer_wheel(float dx, float dy) {
+#if SB_PRECISE_POINTER_NAV
+  app_pointer_wheel_at(dx, dy, PTR.x, PTR.y, 0);
+#else
   double now = NOW;
   if (saver_on())
     return;
@@ -2097,6 +2214,7 @@ void app_pointer_wheel(float dx, float dy) {
     return;
   PTR.wheelAt = now;
   wheel_step(dy > 0 ? K_UP : dy < 0 ? K_DOWN : dx > 0 ? K_RIGHT : K_LEFT);
+#endif
 #endif
 }
 /* a desktop's right button: the menu of the card under it (as holding OK on it), or Back where there is none */

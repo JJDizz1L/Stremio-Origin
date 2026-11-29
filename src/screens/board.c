@@ -3057,6 +3057,28 @@ static void row_page(int ri, int dir) {
   row_more(b, ri);
   sound_focus();
 }
+#if SB_PRECISE_POINTER_NAV
+int board_wheel_row(float x, float y) {
+  const Hit *hit = hit_at(x, y);
+  return cur() && hit && (hit->focus == card_focus || hit->act == row_page) ? hit->a : -1;
+}
+
+void board_wheel_step(int ri, int dir) {
+  Board *b = cur();
+  if (!b || ri < 0 || ri >= b->n || b->rows[ri].hidden)
+    return;
+  Row *r = &b->rows[ri];
+  int from = (int)(r->off.to / step_of(r) + 0.5f);
+  int col = from + dir;
+  if (col < 0 || col > col_last(r))
+    return;
+  r->col = col;
+  slide_row_k(r, 1);
+  if (ri == b->rowIdx && focusOn(b))
+    hero_soon(b, 150);
+  row_more(b, ri);
+}
+#endif
 static void row_arrows(Board *b, Row *r, int ri, float cy, float ch) {
   (void)b;
   extern void gfx_xform_point(float *x, float *y);

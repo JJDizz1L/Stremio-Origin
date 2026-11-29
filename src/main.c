@@ -1092,13 +1092,25 @@ int main(int argc, char **argv) {
           wx = -wx;
           wy = -wy;
         }
-        if ((SDL_GetModState() & KMOD_SHIFT) && !wx) {
+        int shift = (SDL_GetModState() & KMOD_SHIFT) != 0;
+        if (shift && !wx) {
           wx = -wy;
           wy = 0;
         } /* Shift+wheel: sideways (down = right) */
+#if SB_PRECISE_POINTER_NAV
+        float x, y;
+        to_layout(win, e.wheel.mouseX, e.wheel.mouseY, &x, &y);
+        app_pointer_wheel_at(wx, wy, x, y, shift);
+#else
         app_pointer_wheel(wx, wy);
+#endif
 #else
         app_pointer_wheel((float)e.wheel.x, (float)e.wheel.y);
+#endif
+#if SB_PRECISE_POINTER_NAV
+      } else if (e.type == SDL_WINDOWEVENT &&
+                 (e.window.event == SDL_WINDOWEVENT_LEAVE || e.window.event == SDL_WINDOWEVENT_FOCUS_LOST)) {
+        app_pointer_leave();
 #endif
       } else if (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_SIZE_CHANGED) {
         GL_SIZE(win, &dw, &dh);

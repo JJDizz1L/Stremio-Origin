@@ -13,6 +13,7 @@
 #define SB_VSYNC_DEFAULT 1 /* a desktop has no reason to keep the swap from waiting for the screen */
 #define SB_POINTER 1 /* a mouse: rows hold still under it (board.c) */
 #define SB_WINDOWED 1 /* a desktop window: resized, fullscreen, minimised; a mouse and a keyboard */
+#define SB_PRECISE_POINTER_NAV 1 /* keep pointer hover and wheel input out of tab focus */
 #define SB_ADAPTIVE_LAYOUT 1 /* use the entire window without stretching the 16:9 design */
 #define SB_STATIC_CURL 1
 #define SB_CACHE_MB 400
