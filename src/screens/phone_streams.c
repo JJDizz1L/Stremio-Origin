@@ -7,6 +7,7 @@
 #include "core/i18n.h"
 #include "core/hit.h"
 #include "core/keys.h"
+#include "core/audiolang.h"
 #include "core/best.h"
 #include "core/stremio.h"
 #include "platform/plat.h"
@@ -22,10 +23,15 @@
 #define MAXG ADDONS_MAX
 #define MAXI (STREAMS_MAX_KEPT + 2) /* resume and best-pick rows */
 enum { R_PLAIN, R_RESUME, R_BEST };
+#define SRC_MAX 60 /* streams kept per addon (the most it can show) */
 typedef struct {
   char name[96];
   Stream *items;
   int n;
+  Stream *src; /* what the addon sent: its rows are taken from these (derive) */
+  int nsrc, nextOrd;
+  signed char tier[SRC_MAX];
+  int sord[SRC_MAX];
 } Group;
 static struct {
   int open, closing;
@@ -42,12 +48,16 @@ static struct {
   int filter;
   char bestSum[192];
   Scroller list, chips;
+  BestLangs langs; /* this title's audio languages */
+  unsigned langVer;
 } S;
 static Screen sheet;
 
 static void groups_clear(void) {
-  for (int i = 0; i < S.ng; i++)
+  for (int i = 0; i < S.ng; i++) {
     free(S.g[i].items);
+    free(S.g[i].src);
+  }
   memset(S.g, 0, sizeof S.g);
   S.ng = 0;
 }
@@ -72,7 +82,8 @@ static void rebuild(void) {
   }
   if (best_on() && S.filter < 0 && n > first) {
     BestRate r;
-    const Stream *b = best_pick(S.items + first, n - first, best_dur(sb_meta_cached(S.type, S.id), S.type), NULL, -1, &r);
+    const Stream *b = best_pick_l(S.items + first, n - first, best_dur(sb_meta_cached(S.type, S.id), S.type), NULL, -1,
+                                  &r, &S.langs);
     if (b && n < MAXI) {
       memmove(S.items + first + 1, S.items + first, (size_t)(n - first) * sizeof *S.items);
       memmove(S.kind + first + 1, S.kind + first, (size_t)(n - first) * sizeof *S.kind);
@@ -86,6 +97,68 @@ static void rebuild(void) {
   }
   S.n = n;
 }
+/* each addon's rows, the user's audio language first: as the TV sheet takes them (streams.c derive()), from what the
+   addon sent, again when the languages change */
+static int src_add(Group *g, const Stream *arr, int n) {
+  for (int i = 0; i < n; i++) {
+    int t = best_lang_tier(&arr[i], &S.langs), at = g->nsrc;
+    if (g->nsrc >= SRC_MAX) {
+      at = -1; /* full: it takes the place of the last one in the worst tier, if that is worse than its own */
+      for (int q = 0; q < g->nsrc; q++)
+        if (g->tier[q] > t &&
+            (at < 0 || g->tier[q] > g->tier[at] || (g->tier[q] == g->tier[at] && g->sord[q] > g->sord[at])))
+          at = q;
+      if (at < 0)
+        continue;
+    } else {
+      Stream *s = realloc(g->src, (size_t)(g->nsrc + 1) * sizeof *s);
+      if (!s)
+        return 0;
+      g->src = s;
+      g->nsrc++;
+    }
+    g->src[at] = arr[i];
+    g->tier[at] = (signed char)t;
+    g->sord[at] = g->nextOrd++;
+  }
+  return 1;
+}
+static void derive(int gi) {
+  Group *g = &S.g[gi];
+  int lim = S.per + (gi < S.extra), ord[SRC_MAX], m = 0;
+  for (int t = 0; t <= 3; t++)
+    for (int last = -1;;) {
+      int pick = -1;
+      for (int i = 0; i < g->nsrc; i++)
+        if (g->tier[i] == t && g->sord[i] > last && (pick < 0 || g->sord[i] < g->sord[pick]))
+          pick = i;
+      if (pick < 0)
+        break;
+      ord[m++] = pick;
+      last = g->sord[pick];
+    }
+  int k = m < lim ? m : lim;
+  if (k < m && best_on()) {
+    const Stream *all[SRC_MAX];
+    for (int i = 0; i < g->nsrc; i++)
+      all[i] = &g->src[i];
+    const Stream *b =
+        best_pick_l(all, g->nsrc, best_dur(sb_meta_cached(S.type, S.id), S.type), NULL, -1, NULL, &S.langs);
+    int bi = b ? (int)(b - g->src) : -1, kept = 0;
+    for (int i = 0; i < k; i++)
+      if (ord[i] == bi)
+        kept = 1;
+    if (bi >= 0 && !kept)
+      ord[k - 1] = bi;
+  }
+  Stream *x = k > 0 ? realloc(g->items, (size_t)k * sizeof *x) : g->items;
+  if (k > 0 && !x)
+    return;
+  g->items = x;
+  for (int i = 0; i < k; i++)
+    g->items[i] = g->src[ord[i]];
+  g->n = k;
+}
 static void add(const Stream *arr, int n, int gi, const char *name) {
   if (gi < 0 || gi >= MAXG)
     return;
@@ -94,24 +167,23 @@ static void add(const Stream *arr, int n, int gi, const char *name) {
     S.ng = gi + 1;
   if (!g->name[0])
     snprintf(g->name, sizeof g->name, "%s", name ? name : T("Addon"));
-  int lim = S.per + (gi < S.extra);
-  int k = n < lim - g->n ? n : lim - g->n;
-  if (k > 0) {
-    Stream *x = realloc(g->items, (size_t)(g->n + k) * sizeof *x);
-    if (!x)
-      return;
-    g->items = x;
-    memcpy(g->items + g->n, arr, (size_t)k * sizeof *arr);
-    if (k < n && lim < 60 && best_on()) {
-      const Stream *all[60];
-      int m = n < 60 ? n : 60;
-      for (int i = 0; i < m; i++)
-        all[i] = &arr[i];
-      const Stream *best = best_pick(all, m, best_dur(sb_meta_cached(S.type, S.id), S.type), NULL, -1, NULL);
-      if (best && best - arr >= k)
-        g->items[g->n + k - 1] = *best;
-    }
-    g->n += k;
+  if (!src_add(g, arr, n))
+    return;
+  derive(gi);
+  rebuild();
+}
+static void langs_refresh(void) {
+  BestLangs L;
+  audiolang_langs(S.type, S.id, &L);
+  S.langVer = audiolang_version();
+  if (best_langs_eq(&L, &S.langs))
+    return;
+  S.langs = L;
+  for (int g = 0; g < S.ng; g++) {
+    for (int i = 0; i < S.g[g].nsrc; i++)
+      S.g[g].tier[i] = (signed char)best_lang_tier(&S.g[g].src[i], &S.langs);
+    if (S.g[g].nsrc)
+      derive(g);
   }
   rebuild();
 }
@@ -148,6 +220,9 @@ void phone_streams_show(const char *type, const char *id, const char *vid, const
   snprintf(S.type, sizeof S.type, "%s", type);
   snprintf(S.id, sizeof S.id, "%s", id);
   snprintf(S.vid, sizeof S.vid, "%s", vid);
+  audiolang_prefetch(S.type, S.id);
+  audiolang_langs(S.type, S.id, &S.langs);
+  S.langVer = audiolang_version();
   snprintf(S.title, sizeof S.title, "%s", title ? title : "");
   snprintf(S.label, sizeof S.label, "%s", label ? label : "");
   S.hasResume = sb_resume_stream(id, vid, &S.resume);
@@ -212,6 +287,8 @@ static void tick(float dt) {
   tween_tick(&S.k, dt);
   scroller_tick(&S.list, dt);
   scroller_tick(&S.chips, dt);
+  if (S.open && !S.closing && audiolang_version() != S.langVer)
+    langs_refresh(); /* the title's original language came in */
   if (S.closing && S.k.v <= 0.001f) {
     S.open = S.closing = 0;
     groups_clear();

@@ -69,7 +69,8 @@ static const char *const AUDIO[][2] = { { "eng", "en" }, { "ara", "ar" }, { "fre
                                         { "ger", "de" }, { "ita", "it" }, { "por", "pt" }, { "rus", "ru" },
                                         { "tur", "tr" }, { "pol", "pl" }, { "dut", "nl" }, { "swe", "sv" },
                                         { "heb", "he" }, { "hin", "hi" }, { "jpn", "ja" }, { "kor", "ko" },
-                                        { "chi", "zh" } };
+                                        { "chi", "zh" }, { "tam", "ta" }, { "tel", "te" }, { "mal", "ml" },
+                                        { "kan", "kn" }, { "ben", "bn" }, { "mar", "mr" }, { "pan", "pa" } };
 const char *recs_region_name(const char *cc) {
   for (int i = 0; i < NREG; i++)
     if (!strcmp(REGIONS[i].cc, cc))

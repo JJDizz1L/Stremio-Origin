@@ -13,6 +13,7 @@
 #include "core/keys.h"
 #include "core/i18n.h"
 #include "core/json.h"
+#include "core/audiolang.h"
 #include "core/best.h"
 #include "core/tmdb.h"
 #include "core/trailer.h"
@@ -1281,6 +1282,7 @@ static void adopt(void) {
   D.meta = D.pend;
   D.pend = NULL;
   D.locDone = 0;
+  audiolang_prefetch(D.p.it.type, ID()); /* (Force original language: known before the streams are) */
   const TmdbLoc *L = tmdb_loc(D.p.it.type, ID(), 0);
   if (L) {
     tmdb_apply_meta(D.meta, L);

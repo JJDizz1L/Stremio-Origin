@@ -7,6 +7,7 @@
 #include <SDL2/SDL.h>
 #include "screens/sheet.h"
 #include "core/app.h"
+#include "core/audiolang.h"
 #include "core/best.h"
 #include "core/keys.h"
 #include "core/i18n.h"
@@ -35,6 +36,7 @@
            was cut */
 #define DS_MAX 6 /* a row's words: at most this many lines, then an ellipsis */
 enum { R_PLAIN, R_RESUME, R_BEST };
+#define SRC_MAX 40 /* streams kept per addon (the most it can show) */
 typedef struct {
   char name[96];
   Stream *items;
@@ -46,6 +48,11 @@ typedef struct {
   int bestOk, bestDur, bestCapsOn;
   double bestMbps;
   TvCaps bestCaps;
+  /* what the addon sent (see derive()): its streams, their tiers and order of arrival; iord: each row's */
+  Stream *src;
+  int nsrc, nextOrd;
+  signed char tier[SRC_MAX];
+  int sord[SRC_MAX], iord[SRC_MAX];
 } Group;
 static struct {
   int open, zone; /* 0 list, 1 chips */
@@ -93,7 +100,8 @@ static struct {
   Tween infoK;
   QT infoY;
   float infoH, infoW, infoFrom[4], infoTo[4];
-  const Stream *infoS;
+  const Stream *infoS; /* -> infoCopy: its own copy (the rows may be taken again while it shows) */
+  Stream infoCopy;
   SGlass pglass;
   /* measured once, not per frame: each row's header line (in layout), the chips' words and widths (chipsLaid), the
    * total */
@@ -102,6 +110,9 @@ static struct {
   char chLbl[MAXG + 1][120], chCnt[MAXG + 1][12];
   float chW[MAXG + 1];
   unsigned chLg;
+  BestLangs langs; /* this title's audio languages, for the order and the best pick */
+  unsigned langVer;
+  int fixOn, fixG, fixOrd; /* the focused row, by addon and order of arrival, while its rows are taken again */
 } S;
 int streams_open(void) {
   return S.open;
@@ -118,10 +129,13 @@ static int count(void) {
   return S.total;
 }
 static void groups_clear(void) {
-  for (int g = 0; g < S.ng; g++)
+  for (int g = 0; g < S.ng; g++) {
     free(S.groups[g].items);
+    free(S.groups[g].src);
+  }
   memset(S.groups, 0, sizeof S.groups);
   S.ng = 0;
+  S.fixOn = 0;
   count_redo();
 }
 static void render_chips(void) {
@@ -147,6 +161,15 @@ static int was_seen(const Stream *s) {
 static void rebuild(void) {
   const Stream *sel = S.idx < S.n ? S.items[S.idx] : NULL;
   int selKind = S.idx < S.n ? S.kind[S.idx] : 0;
+  if (S.fixOn) { /* the rows were taken again: the focused one by who it is, not where it was */
+    S.fixOn = 0;
+    if (selKind == R_PLAIN) {
+      sel = NULL;
+      for (int j = 0; S.fixG >= 0 && S.fixG < S.ng && j < S.groups[S.fixG].n; j++)
+        if (S.groups[S.fixG].iord[j] == S.fixOrd)
+          sel = &S.groups[S.fixG].items[j];
+    }
+  }
   double now = app_now();
   int n = 0;
   double nw[MAXITEMS];
@@ -225,14 +248,14 @@ static void rebuild(void) {
         int k = 0;
         for (int i = 0; i < G->n && k < 40; i++)
           one[k++] = &G->items[i];
-        G->best = best_pick(one, k, dur, NULL, mbps, NULL);
+        G->best = best_pick_l(one, k, dur, NULL, mbps, NULL, &S.langs);
         G->bestOk = 1, G->bestDur = dur, G->bestMbps = mbps, G->bestCapsOn = cp != NULL, G->bestCaps = caps;
       }
       if (G->best)
         list[m++] = G->best;
     }
     BestRate r;
-    const Stream *b = m ? best_pick(list, m, dur, NULL, mbps, &r) : NULL;
+    const Stream *b = m ? best_pick_l(list, m, dur, NULL, mbps, &r, &S.langs) : NULL;
     if (b) {
       int at = S.kind[0] == R_RESUME ? 1 : 0;
       memmove(S.items + at + 1, S.items + at, (n - at) * sizeof *S.items);
@@ -267,10 +290,125 @@ static void rebuild(void) {
   int k = -1;
   if (sel)
     for (int i = 0; i < S.n; i++)
-      if (S.items[i] == sel && S.kind[i] == selKind)
+      if ((S.items[i] == sel || selKind == R_BEST) && S.kind[i] == selKind) /* (one best row: kept on it) */
         k = i;
   S.idx = k >= 0 ? k : (S.idx < S.n ? S.idx : (S.n ? S.n - 1 : 0));
   S.laid = 0;
+}
+/* ---- each addon's rows, in the user's audio language first ----
+   A group keeps what its addon sent (up to SRC_MAX: past that a stream in a better-fitting language takes the place
+   of the last one in the worst), each with its order of arrival and how its language fits. Its rows are taken from
+   those again whenever they change, or the languages do (the title's original one comes in): the fitting ones
+   first, each tier in the addon's own order, cut to the addon's share, its best stream for this TV kept in the last
+   place (so the best fit sees it). */
+static void focus_save(void) {
+  if (S.fixOn)
+    return; /* (one already waits for the rebuild: the same stream) */
+  S.fixOn = 1;
+  S.fixG = -1;
+  if (S.idx >= S.n || S.kind[S.idx] != R_PLAIN)
+    return;
+  int g = S.itemGroup[S.idx];
+  if (g < 0 || g >= S.ng || S.groups[g].resume)
+    return;
+  for (int j = 0; j < S.groups[g].n; j++)
+    if (&S.groups[g].items[j] == S.items[S.idx]) { /* (compared, never read: the rows may be gone) */
+      S.fixG = g;
+      S.fixOrd = S.groups[g].iord[j];
+    }
+}
+static int src_add(Group *g, const Stream *arr, int n) {
+  for (int i = 0; i < n; i++) {
+    int t = best_lang_tier(&arr[i], &S.langs), at = g->nsrc;
+    if (g->nsrc >= SRC_MAX) {
+      at = -1; /* full: it takes the place of the last one in the worst tier, if that is worse than its own */
+      for (int q = 0; q < g->nsrc; q++)
+        if (g->tier[q] > t &&
+            (at < 0 || g->tier[q] > g->tier[at] || (g->tier[q] == g->tier[at] && g->sord[q] > g->sord[at])))
+          at = q;
+      if (at < 0)
+        continue;
+    } else {
+      Stream *s = realloc(g->src, (g->nsrc + 1) * sizeof *s);
+      if (!s)
+        return 0;
+      g->src = s;
+      g->nsrc++;
+    }
+    g->src[at] = arr[i];
+    g->tier[at] = (signed char)t;
+    g->sord[at] = g->nextOrd++;
+  }
+  return 1;
+}
+static void derive(int gIdx) {
+  Group *g = &S.groups[gIdx];
+  int lim = S.per + (gIdx <= S.extra), ord[SRC_MAX], m = 0;
+  for (int t = 0; t <= 3; t++) /* each tier in the order the addon sent it */
+    for (int pass = 0, last = -1; pass < g->nsrc; pass++) {
+      int pick = -1;
+      for (int i = 0; i < g->nsrc; i++)
+        if (g->tier[i] == t && g->sord[i] > last && (pick < 0 || g->sord[i] < g->sord[pick]))
+          pick = i;
+      if (pick < 0)
+        break;
+      ord[m++] = pick;
+      last = g->sord[pick];
+    }
+  int k = m < lim ? m : lim;
+  if (k < m && best_on()) {
+    const Stream *all[SRC_MAX];
+    for (int i = 0; i < g->nsrc; i++)
+      all[i] = &g->src[i];
+    const Stream *b =
+        best_pick_l(all, g->nsrc, best_dur(sb_meta_cached(S.type, S.id), S.type), NULL, -1, NULL, &S.langs);
+    int bi = b ? (int)(b - g->src) : -1, kept = 0;
+    for (int i = 0; i < k; i++)
+      if (ord[i] == bi)
+        kept = 1;
+    if (bi >= 0 && !kept)
+      ord[k - 1] = bi;
+  }
+  Stream *items = k > 0 ? realloc(g->items, k * sizeof *items) : g->items;
+  if (k > 0 && !items)
+    return;
+  g->items = items;
+  for (int i = 0; i < k; i++) {
+    g->items[i] = g->src[ord[i]];
+    g->iord[i] = g->sord[ord[i]];
+  }
+  g->n = k;
+  g->bestOk = 0;
+  if (getenv("SB_LANGLOG")) /* development: each addon's first rows, how their language fits, when each came */
+    for (int i = 0; i < k && i < 6; i++) {
+      char t[2048];
+      best_stream_info(&g->items[i], t, sizeof t);
+      fprintf(stderr, "[langlog] %s row %d: tier %d, sent #%d of %d | %.90s\n", g->name, i, g->tier[ord[i]],
+              g->sord[ord[i]], g->nsrc, t);
+    }
+}
+/* the languages for this title, again (the settings, or its original language came in): 1 when the rows changed */
+static int langs_refresh(void) {
+  BestLangs L;
+  audiolang_langs(S.type, S.id, &L);
+  S.langVer = audiolang_version();
+  if (best_langs_eq(&L, &S.langs))
+    return 0;
+  S.langs = L;
+  fprintf(stderr, "[streams] audio languages now %s%s%s: rows taken again\n", L.pri[0] ? L.pri : "(none)",
+          L.fb[0] ? ", then " : "", L.fb);
+  focus_save();
+  for (int g = 0; g < S.ng; g++) {
+    Group *G = &S.groups[g];
+    if (G->resume)
+      continue;
+    for (int i = 0; i < G->nsrc; i++)
+      G->tier[i] = (signed char)best_lang_tier(&G->src[i], &S.langs);
+    G->bestOk = 0;
+    if (G->nsrc)
+      derive(g);
+  }
+  return 1;
 }
 static void add(const Stream *arr, int n, int gIdx, const char *gName, int resume) {
   if (gIdx < 0 || gIdx >= MAXG) {
@@ -286,26 +424,19 @@ static void add(const Stream *arr, int n, int gIdx, const char *gName, int resum
   if (!g->name[0])
     snprintf(g->name, sizeof g->name, "%s", gName ? gName : T("Addon"));
   g->resume = resume;
-  int lim = resume ? 40 : S.per + (gIdx <= S.extra);
-  int k = n < lim - g->n ? n : lim - g->n;
-  if (k > 0) {
-    Stream *items = realloc(g->items, (g->n + k) * sizeof *items);
+  if (resume) {
+    int k = n < 40 - g->n ? n : 40 - g->n;
+    Stream *items = k > 0 ? realloc(g->items, (g->n + k) * sizeof *items) : NULL;
     if (!items)
       return;
     g->items = items;
     memcpy(g->items + g->n, arr, k * sizeof *arr);
-    /* cut to its share: its best stream for this TV stays (in place of the last kept), so the best fit sees it */
-    if (k < n && !resume && best_on()) {
-      const Stream *all[40];
-      int m = n < 40 ? n : 40;
-      for (int i = 0; i < m; i++)
-        all[i] = &arr[i];
-      const Stream *b = best_pick(all, m, best_dur(sb_meta_cached(S.type, S.id), S.type), NULL, -1, NULL);
-      if (b && b - arr >= k)
-        g->items[g->n + k - 1] = *b;
-    }
     g->n += k;
-    g->bestOk = 0;
+  } else {
+    focus_save();
+    if (!src_add(g, arr, n))
+      return;
+    derive(gIdx);
   }
   count_redo();
   if (S.open) {
@@ -368,6 +499,8 @@ void streams_show(const char *type, const char *id, const char *vid, const char 
   if (!strcmp(k, S.key) && (S.loading || S.ng) && app_now() - S.t < 600) {
     for (int g = 0; g < S.ng; g++)
       S.groups[g].bestOk = 0; /* (what the TV plays or the settings may have changed since: scored again) */
+    if (langs_refresh())
+      count_redo();
     render_chips();
     rebuild();
     return;
@@ -382,6 +515,11 @@ void streams_show(const char *type, const char *id, const char *vid, const char 
   snprintf(S.type, sizeof S.type, "%s", type);
   snprintf(S.id, sizeof S.id, "%s", id);
   snprintf(S.vid, sizeof S.vid, "%s", vid);
+  audiolang_prefetch(S.type, S.id);
+  audiolang_langs(S.type, S.id, &S.langs);
+  S.langVer = audiolang_version();
+  fprintf(stderr, "[streams] audio languages %s%s%s\n", S.langs.pri[0] ? S.langs.pri : "(none)",
+          S.langs.fb[0] ? ", then " : "", S.langs.fb);
   S.filter = -1;
   S.chipIdx = 0;
   S.nchips = 0;
@@ -494,7 +632,8 @@ static void info_open(void) {
   if (S.idx >= S.n)
     return;
   const Stream *s = S.items[S.idx];
-  S.infoS = s;
+  S.infoCopy = *s;
+  S.infoS = &S.infoCopy;
   S.info = 1;
   qt_set(&S.infoY, 0);
   /* its width: the widest line, between a minimum and the sheet's content; its height: the words, within the screen's
@@ -740,6 +879,11 @@ static void tick(float dt) {
   qt_tick(&S.listY, dt);
   fpill_tick(&S.pill, dt);
   sglass_tick(&S.glass, dt);
+  if (S.open && audiolang_version() != S.langVer && langs_refresh()) { /* the title's original language came in */
+    count_redo();
+    render_chips();
+    rebuild();
+  }
   layout();
   float y = S.idx > 0 && S.idx - 1 < S.n ? S.itemY[S.idx - 1] : 0; /* the card above the focus stays fully visible */
   if (!app_scroll_hold())

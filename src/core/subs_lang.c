@@ -14,7 +14,8 @@ static const char *ALIAS[][2] = {
   { "fa", "per" },  { "fas", "per" }, { "da", "dan" }, { "fi", "fin" },  { "no", "nor" },  { "nb", "nor" },
   { "nob", "nor" }, { "hu", "hun" },  { "bg", "bul" }, { "uk", "ukr" },  { "sr", "srp" },  { "hr", "hrv" },
   { "sk", "slo" },  { "slk", "slo" }, { "sl", "slv" }, { "id", "ind" },  { "ms", "may" },  { "msa", "may" },
-  { "th", "tha" },  { "vi", "vie" },  { NULL, NULL }
+  { "th", "tha" },  { "vi", "vie" },  { "ta", "tam" }, { "te", "tel" },  { "ml", "mal" },  { "kn", "kan" },
+  { "bn", "ben" },  { "mr", "mar" },  { "pa", "pan" }, { "ur", "urd" },  { NULL, NULL }
 };
 /* a track's language as a name (the player's chips and lists) */
 static const char *LANGS[][2] = {
@@ -35,6 +36,10 @@ static const char *LANGS[][2] = {
   { "nob", "Norwegian" },  { "uk", "Ukrainian" },   { "ukr", "Ukrainian" },  { "th", "Thai" },
   { "tha", "Thai" },       { "vi", "Vietnamese" },  { "vie", "Vietnamese" }, { "id", "Indonesian" },
   { "ind", "Indonesian" }, { "fa", "Persian" },     { "per", "Persian" },    { "fas", "Persian" },
+  { "ta", "Tamil" },       { "tam", "Tamil" },      { "te", "Telugu" },      { "tel", "Telugu" },
+  { "ml", "Malayalam" },   { "mal", "Malayalam" },  { "kn", "Kannada" },     { "kan", "Kannada" },
+  { "bn", "Bengali" },     { "ben", "Bengali" },    { "mr", "Marathi" },     { "mar", "Marathi" },
+  { "pa", "Punjabi" },     { "pan", "Punjabi" },
   { NULL, NULL }
 };
 /* OpenSubtitles' own codes, ahead of the list above */

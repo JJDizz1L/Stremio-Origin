@@ -1,0 +1,6 @@
+{
+"Force original language": "Forcer la langue originale",
+"A title in the language it was made in when a stream has it. Otherwise the default language": "Un titre dans sa langue d’origine quand un flux l’a. Sinon, la langue par défaut",
+"Streams in this language come first, and the player picks its track": "Les flux dans cette langue passent en premier, et le lecteur choisit sa piste",
+"Tamil": "Tamoul", "Telugu": "Télougou", "Malayalam": "Malayalam", "Kannada": "Kannada", "Bengali": "Bengali", "Marathi": "Marathi", "Punjabi": "Pendjabi"
+}

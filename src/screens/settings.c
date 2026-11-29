@@ -92,6 +92,9 @@ static const Opt LANG_OPTS[] = { { "", "Off" },         { "eng", "English" },   
                                  { "ita", "Italian" },  { "por", "Portuguese" }, { "pob", "Portuguese (Brazil)" }, { "rus", "Russian" },
                                  { "tur", "Turkish" },  { "pol", "Polish" },     { "dut", "Dutch" },
                                  { "swe", "Swedish" },  { "heb", "Hebrew" },     { "hin", "Hindi" },
+                                 { "tam", "Tamil" },    { "tel", "Telugu" },     { "mal", "Malayalam" },
+                                 { "kan", "Kannada" },  { "ben", "Bengali" },    { "mar", "Marathi" },
+                                 { "pan", "Punjabi" },
                                  { "jpn", "Japanese" }, { "kor", "Korean" },     { "chi", "Chinese" } };
 static const Opt SEEK[] = { { "5", "5s" }, { "10", "10s" }, { "15", "15s" }, { "20", "20s" }, { "30", "30s" } };
 static const Opt DTSM[] = {
@@ -133,7 +136,7 @@ static const Opt ACCENT_OPTS[] = { { "logo", "From the logo" },
 #define NCAT 11
 #define MAXROWS 48
 static Setting recsS[12 + RECS_MAX_LANGS];
-static Setting playBase[8], playS[8], subsS[9], audS[6], lookS[4], langS[2], keyS[5], addonS[40], acctS[1], supS[7],
+static Setting playBase[8], playS[8], subsS[9], audS[7], lookS[4], langS[2], keyS[5], addonS[40], acctS[1], supS[7],
     profS[4];
 static Opt subProviderOpts[ADDONS_MAX + 1];
 static char subProviderKeys[ADDONS_MAX][SUBS_PROVIDER_KEY_SIZE], subProviderNames[ADDONS_MAX][96];
@@ -643,7 +646,12 @@ static void build(void) {
   int naud = 0; /* (DTS: only where the app converts it; the startup sound: only where the package has one) */
   set_s(&audS[naud++], "enableDefaultAudioTrack", "Auto audio track",
         "Pick the audio language below when a film has several", OO, 2, "true");
-  set_s(&audS[naud++], "defaultAudioTrack", "Default audio language", "", LANG_OPTS + 1, sizeof LANG_OPTS / sizeof *LANG_OPTS - 1, "eng");
+  set_s(&audS[naud++], "defaultAudioTrack", "Default audio language",
+        "Streams in this language come first, and the player picks its track", LANG_OPTS + 1,
+        sizeof LANG_OPTS / sizeof *LANG_OPTS - 1, "eng");
+  set_s(&audS[naud++], "forceOrigAudio", "Force original language",
+        "A title in the language it was made in when a stream has it. Otherwise the default language", OO, 2,
+        "false");
   if (SB_HAS_DTS)
     set_s(&audS[naud++], "dtsMode", "DTS sound",
           "Auto finds out what this TV plays. Convert if you are not sure. Off leaves it to the TV", DTSM, 3, "auto");

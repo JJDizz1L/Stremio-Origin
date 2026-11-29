@@ -1,0 +1,6 @@
+{
+"Force original language": "فرض اللغة الأصلية",
+"A title in the language it was made in when a stream has it. Otherwise the default language": "العنوان بلغته الأصلية عندما يتوفر في البث. وإلا فاللغة الافتراضية",
+"Streams in this language come first, and the player picks its track": "تظهر البثوث بهذه اللغة أولًا، ويختار المشغّل مسارها",
+"Tamil": "التاميلية", "Telugu": "التيلوغوية", "Malayalam": "المالايالامية", "Kannada": "الكانادية", "Bengali": "البنغالية", "Marathi": "الماراثية", "Punjabi": "البنجابية"
+}

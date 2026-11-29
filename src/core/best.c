@@ -9,9 +9,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <math.h>
+#include <stdint.h>
 #ifndef SB_BEST_PURE
 #include "core/app.h"
+#include "core/audiolang.h"
 #include "core/json.h"
 #include "core/net.h"
 #include "core/store.h"
@@ -401,15 +404,20 @@ static int other_audio(const char *l) {
    plays (a debrid file is there, a P2P stream has its seeds). Only what can't play at all is left out: cams, debrid
    files not cached yet, P2P streams without peers. */
 /* the languages a stream's text names (its audio, as addons write it: words, short tags, flags), against the user's
-   audio and subtitle languages from the settings: a stream in the user's language first; one naming only others (a
-   Russian dub for a French viewer) last, played only when nothing else can be; none named, the original: as it was */
+   audio and subtitle languages: a stream in the first language first, then the second (Force original language: the
+   title's own, then the default); one naming only others (a Russian dub for a French viewer) last, played only when
+   nothing else can be; none named, the original: as it was */
 static char prefAudio[8], prefSubs[8];
 void best_set_langs(const char *audio, const char *subs) {
   snprintf(prefAudio, sizeof prefAudio, "%s", audio ? audio : "");
   snprintf(prefSubs, sizeof prefSubs, "%s", subs ? subs : "");
 }
+/* the languages of the choice being scored, while best_pick_l / best_lang_tier run; NULL: the old pair above, read
+   as the web app reads it (its 18 languages, subtitle words not told apart) */
+static const BestLangs *curLangs;
 static const struct {
   const char *code, *w[9], *flag, *flag2;
+  int indian; /* the India flag names Hindi only when no other Indian language is named */
 } LANG[] = {
   { "eng", { "english", "eng", NULL }, "\xf0\x9f\x87\xac\xf0\x9f\x87\xa7", "\xf0\x9f\x87\xba\xf0\x9f\x87\xb8" },
   { "fre",
@@ -432,59 +440,250 @@ static const struct {
   { "tur", { "turkish", "tur", NULL }, "\xf0\x9f\x87\xb9\xf0\x9f\x87\xb7", NULL },
   { "ara", { "arabic", "ara", NULL }, "\xf0\x9f\x87\xb8\xf0\x9f\x87\xa6", NULL },
   { "dut", { "dutch", "nld", NULL }, "\xf0\x9f\x87\xb3\xf0\x9f\x87\xb1", NULL },
-  { "hin", { "hindi", "hin", NULL }, "\xf0\x9f\x87\xae\xf0\x9f\x87\xb3", NULL },
+  { "hin", { "hindi", "hin", NULL }, "\xf0\x9f\x87\xae\xf0\x9f\x87\xb3", NULL, 1 },
   { "jpn", { "japanese", "jpn", NULL }, "\xf0\x9f\x87\xaf\xf0\x9f\x87\xb5", NULL },
   { "kor", { "korean", "kor", NULL }, "\xf0\x9f\x87\xb0\xf0\x9f\x87\xb7", NULL },
   { "chi", { "chinese", "chi", "mandarin", NULL }, "\xf0\x9f\x87\xa8\xf0\x9f\x87\xb3", NULL },
   { "swe", { "swedish", "swe", NULL }, "\xf0\x9f\x87\xb8\xf0\x9f\x87\xaa", NULL },
-  { "heb", { "hebrew", "heb", NULL }, "\xf0\x9f\x87\xae\xf0\x9f\x87\xb1", NULL }
+  { "heb", { "hebrew", "heb", NULL }, "\xf0\x9f\x87\xae\xf0\x9f\x87\xb1", NULL },
+  /* the rest by their full names only: their short tags (tam, tel, mal, kan...) are ordinary words and names */
+  { "tam", { "tamil", NULL }, NULL, NULL, 1 },
+  { "tel", { "telugu", NULL }, NULL, NULL, 1 },
+  { "mal", { "malayalam", NULL }, NULL, NULL, 1 },
+  { "kan", { "kannada", NULL }, NULL, NULL, 1 },
+  { "ben", { "bengali", "bangla", NULL }, NULL, NULL, 1 },
+  { "mar", { "marathi", NULL }, NULL, NULL, 1 },
+  { "pan", { "punjabi", NULL }, NULL, NULL, 1 },
+  { "tha", { "thai", NULL }, "\xf0\x9f\x87\xb9\xf0\x9f\x87\xad", NULL },
+  { "ind", { "indonesian", NULL }, "\xf0\x9f\x87\xae\xf0\x9f\x87\xa9", NULL },
+  { "vie", { "vietnamese", NULL }, "\xf0\x9f\x87\xbb\xf0\x9f\x87\xb3", NULL },
+  { "dan", { "danish", NULL }, "\xf0\x9f\x87\xa9\xf0\x9f\x87\xb0", NULL },
+  { "nor", { "norwegian", NULL }, "\xf0\x9f\x87\xb3\xf0\x9f\x87\xb4", NULL },
+  { "fin", { "finnish", NULL }, "\xf0\x9f\x87\xab\xf0\x9f\x87\xae", NULL },
+  { "gre", { "greek", NULL }, "\xf0\x9f\x87\xac\xf0\x9f\x87\xb7", NULL },
+  { "cze", { "czech", NULL }, "\xf0\x9f\x87\xa8\xf0\x9f\x87\xbf", NULL },
+  { "hun", { "hungarian", NULL }, "\xf0\x9f\x87\xad\xf0\x9f\x87\xba", NULL },
+  { "rum", { "romanian", NULL }, "\xf0\x9f\x87\xb7\xf0\x9f\x87\xb4", NULL }
 };
 #define NLANG (int)(sizeof LANG / sizeof LANG[0])
-static unsigned langs_named(const char *raw, const char *l) {
-  unsigned m = 0;
-  for (int i = 0; i < NLANG; i++) {
-    int f = 0;
-    for (int k = 0; k < 9 && LANG[i].w[k] && !f; k++)
-      if (has_word(l, LANG[i].w[k]))
-        f = 1;
-    if (!f && LANG[i].flag && strstr(raw, LANG[i].flag))
-      f = 1;
-    if (!f && LANG[i].flag2 && strstr(raw, LANG[i].flag2))
-      f = 1;
-    if (f)
-      m |= 1u << i;
+#define NLANG_WEB 18 /* the web app's own languages: the old pair reads only these, as it does */
+_Static_assert(sizeof LANG / sizeof LANG[0] <= 64, "the language mask is 64 bits");
+typedef uint64_t LangMask;
+#define LBIT(i) (UINT64_C(1) << (i))
+/* "tamil subs", "subs tamil", "hindi esub": the word names the subtitles, not the sound */
+static int subs_word(const char *p, size_t n) {
+  static const char *const W[] = { "sub", "subs", "subbed", "subtitle", "subtitles", "esub", "esubs", "sdh", NULL };
+  for (int k = 0; W[k]; k++)
+    if (strlen(W[k]) == n && !strncmp(p, W[k], n))
+      return 1;
+  return 0;
+}
+static int audio_word(const char *l, const char *w) {
+  size_t n = strlen(w);
+  for (const char *p = l; (p = strstr(p, w)); p++) {
+    if (!word_at(l, p, n, 1, 1))
+      continue;
+    const char *q = p + n;
+    while (*q == ' ')
+      q++;
+    size_t m = 0;
+    while (wch((unsigned char)q[m]))
+      m++;
+    if (m && subs_word(q, m))
+      continue; /* the next word says subtitles */
+    const char *e = p;
+    while (e > l && e[-1] == ' ')
+      e--;
+    const char *b = e;
+    while (b > l && wch((unsigned char)b[-1]))
+      b--;
+    if (e > b && subs_word(b, (size_t)(e - b)))
+      continue; /* so does the one before */
+    return 1;
+  }
+  return 0;
+}
+static int lang_index(const char *code);
+/* two-letter codes as addons list a stream's languages ("✓ KO · SUB (EN)", "🗣 HI | TA | TE"): only in capitals, only
+   inside such a list (after a ✓ / 🗣 / 🔊 mark, or beside another code), never after "SUB": "IT" or "HI" in a name is
+   no language */
+static const char *const ISO2[][2] = {
+  { "eng", "EN" }, { "fre", "FR" }, { "spa", "ES" }, { "ger", "DE" }, { "ita", "IT" }, { "por", "PT" }, { "rus", "RU" },
+  { "ukr", "UK" }, { "pol", "PL" }, { "tur", "TR" }, { "ara", "AR" }, { "dut", "NL" }, { "hin", "HI" }, { "jpn", "JA" },
+  { "kor", "KO" }, { "chi", "ZH" }, { "swe", "SV" }, { "heb", "HE" }, { "tam", "TA" }, { "tel", "TE" }, { "mal", "ML" },
+  { "kan", "KN" }, { "ben", "BN" }, { "mar", "MR" }, { "pan", "PA" }, { "tha", "TH" }, { "ind", "ID" }, { "vie", "VI" },
+  { "dan", "DA" }, { "nor", "NO" }, { "fin", "FI" }, { "gre", "EL" }, { "cze", "CS" }, { "hun", "HU" }, { "rum", "RO" }
+};
+static int iso2_at(const char *s, const char *p) { /* index into ISO2 of a lone two-capital token at p, else -1 */
+  if (!(p[0] >= 'A' && p[0] <= 'Z' && p[1] >= 'A' && p[1] <= 'Z') || (p > s && wch((unsigned char)p[-1])) ||
+      wch((unsigned char)p[2]))
+    return -1;
+  for (int i = 0; i < (int)(sizeof ISO2 / sizeof ISO2[0]); i++)
+    if (p[0] == ISO2[i][1][0] && p[1] == ISO2[i][1][1])
+      return i;
+  return -1;
+}
+/* the separator ending just before q (spaces skipped): its start, or NULL */
+static const char *sep_before(const char *s, const char *q) {
+  while (q > s && q[-1] == ' ')
+    q--;
+  if (q > s && strchr("|/+,", q[-1]))
+    return q - 1;
+  if (q - s >= 2 && (unsigned char)q[-2] == 0xc2 && (unsigned char)q[-1] == 0xb7)
+    return q - 2; /* · */
+  return NULL;
+}
+static int mark_before(const char *s, const char *q) {
+  while (q > s && q[-1] == ' ')
+    q--;
+  static const char *const M[] = { "\xe2\x9c\x93", "\xe2\x9c\x94", "\xf0\x9f\x97\xa3", "\xf0\x9f\x94\x8a",
+                                   "\xf0\x9f\x8e\xa7", "\xe2\x99\xaa", "\xe2\x99\xac", "\xf0\x9f\x8c\x90", NULL };
+  for (int k = 0; M[k]; k++) {
+    size_t n = strlen(M[k]);
+    if ((size_t)(q - s) >= n && !memcmp(q - n, M[k], n))
+      return 1;
+  }
+  return (size_t)(q - s) >= 6 && !strncasecmp(q - 6, "audio:", 6);
+}
+static LangMask codes_named(const char *raw) {
+  LangMask m = 0;
+  for (const char *p = raw; *p; p++) {
+    int c = iso2_at(raw, p);
+    if (c < 0)
+      continue;
+    /* back over the list it is in: other codes and separators, to what opens it */
+    const char *q = p;
+    int inList = 0, subs = 0;
+    for (;;) {
+      if (mark_before(raw, q)) {
+        inList = 1;
+        break;
+      }
+      const char *sp = sep_before(raw, q);
+      const char *w = sp ? sp : q;
+      while (w > raw && w[-1] == ' ')
+        w--;
+      const char *b = w;
+      while (b > raw && wch((unsigned char)b[-1]))
+        b--;
+      if (w - b >= 3 && (!strncasecmp(b, "sub", 3)))
+        subs = 1; /* "SUB EN · FR", "Subs: EN" */
+      if (subs || !sp || w - b != 2 || iso2_at(raw, b) < 0)
+        break;
+      inList = 1; /* beside another code */
+      q = b;
+    }
+    const char *a = p + 2;
+    while (*a == ' ')
+      a++;
+    if (!inList && !subs && ((*a && strchr("|/+,", *a)) || ((unsigned char)a[0] == 0xc2 && (unsigned char)a[1] == 0xb7))) {
+      const char *n = a + ((unsigned char)*a == 0xc2 ? 2 : 1);
+      while (*n == ' ')
+        n++;
+      if (iso2_at(raw, n) >= 0)
+        inList = 1; /* a code follows */
+    }
+    if (!strncasecmp(p + 2, " sub", 4))
+      subs = 1; /* "EN SUB" */
+    if (inList && !subs) {
+      int i = lang_index(ISO2[c][0]);
+      if (i >= 0)
+        m |= LBIT(i);
+    }
+    p++;
   }
   return m;
 }
+static LangMask langs_named(const char *raw, const char *l) {
+  int strict = curLangs != NULL, nl = strict ? NLANG : NLANG_WEB, otherIndian = 0;
+  LangMask m = strict ? codes_named(raw) : 0; /* (the web app reads no codes) */
+  for (int i = 0; i < nl; i++) {
+    int f = (m & LBIT(i)) != 0;
+    for (int k = 0; k < 9 && LANG[i].w[k] && !f; k++)
+      if (strict ? audio_word(l, LANG[i].w[k]) : has_word(l, LANG[i].w[k]))
+        f = 1;
+    if (f) {
+      m |= LBIT(i);
+      if (LANG[i].indian && strcmp(LANG[i].code, "hin"))
+        otherIndian = 1;
+    }
+  }
+  for (int i = 0; i < nl; i++)
+    if (!(m & LBIT(i)) && ((LANG[i].flag && strstr(raw, LANG[i].flag)) || (LANG[i].flag2 && strstr(raw, LANG[i].flag2))) &&
+        !(strict && LANG[i].indian && otherIndian))
+      m |= LBIT(i); /* a flag (India's: Hindi, unless another Indian language is named) */
+  return m;
+}
 static int lang_index(const char *code) {
+  if (code && !strcmp(code, "pob"))
+    code = "por";
   for (int i = 0; i < NLANG; i++)
     if (code && !strcmp(LANG[i].code, code))
       return i;
   return -1;
 }
+int best_lang_known(const char *code) {
+  return lang_index(code) >= 0;
+}
+/* with curLangs: 0 names the first language, 1 the second, 2 none named / English / multi, 3 only others; -1 none
+   wanted (Auto audio track off) */
+static int tier_of(const char *raw, const char *l, LangMask *mOut) {
+  int ip = lang_index(curLangs->pri), ifb = lang_index(curLangs->fb), ie = lang_index("eng");
+  LangMask m = langs_named(raw, l);
+  int multi = has_word(l, "multi") || has_word(l, "dual") || strstr(l, "multi audio") != NULL;
+  if (mOut)
+    *mOut = m;
+  if (ip < 0)
+    return -1;
+  if (m & LBIT(ip))
+    return 0;
+  if (ifb >= 0 && (m & LBIT(ifb)))
+    return 1;
+  if (!m || (m & LBIT(ie)) || multi)
+    return 2;
+  return 3;
+}
 static int lang_score(const char *raw, const char *l) {
-  int ia = lang_index(prefAudio), is = lang_index(prefSubs), ie = lang_index("eng");
-  if (ia < 0)
-    ia = ie; /* (no audio language set: English) */
-  unsigned m = langs_named(raw, l);
-  int multi = has_word(l, "multi") || has_word(l, "dual") || strstr(l, "multi audio") != NULL, sc = 0;
-  if (ia >= 0 && m) {
-    if (m & (1u << ia))
+  int ia, is, sc = 0;
+  LangMask m;
+  if (curLangs) {
+    int t = tier_of(raw, l, &m);
+    ia = lang_index(curLangs->pri);
+    is = lang_index(curLangs->subs);
+    if (t == 0)
       sc += 60;
-    else if (ie >= 0 && (m & (1u << ie)))
-      sc += 0;
-    else if (multi)
-      sc -= 20;
-    else
+    else if (t == 1)
+      sc += 30;
+    else if (t == 3)
       sc -= 160;
-  } /* the user's audio named: first; else English (as one with none named, the original); only others named: last */
+    else if (t == 2 && m && !(m & LBIT(lang_index("eng"))))
+      sc -= 20; /* multi, naming only others */
+  } else {
+    int ie = lang_index("eng");
+    ia = lang_index(prefAudio);
+    is = lang_index(prefSubs);
+    if (ia < 0)
+      ia = ie; /* (no audio language set: English) */
+    m = langs_named(raw, l);
+    int multi = has_word(l, "multi") || has_word(l, "dual") || strstr(l, "multi audio") != NULL;
+    if (ia >= 0 && m) {
+      if (m & LBIT(ia))
+        sc += 60;
+      else if (ie >= 0 && (m & LBIT(ie)))
+        sc += 0;
+      else if (multi)
+        sc -= 20;
+      else
+        sc -= 160;
+    } /* the user's audio named: first; else English (as one with none named, the original); only others named: last */
+  }
   if (is >= 0 && is != ia) {
     const char *sw[] = { "vost", "vostfr", "subbed", "subs", "sub", NULL };
     int subWord = 0;
     for (int k = 0; sw[k]; k++)
       if (has_word(l, sw[k]))
         subWord = 1;
-    if (subWord && (m & (1u << is)))
+    if (subWord && (m & LBIT(is)))
       sc += 12;
   }
   return sc;
@@ -693,6 +892,30 @@ const Stream *best_pick(const Stream *const *list, int n, double durMin, const T
   free(rs);
   free(tk);
   return s;
+}
+const Stream *best_pick_l(const Stream *const *list, int n, double durMin, const TvCaps *c, double mbps,
+                          BestRate *out, const BestLangs *langs) {
+  const BestLangs *was = curLangs;
+  curLangs = langs;
+  const Stream *s = best_pick(list, n, durMin, c, mbps, out);
+  curLangs = was;
+  return s;
+}
+int best_lang_tier(const Stream *s, const BestLangs *langs) {
+  if (!s || !langs || !langs->pri[0])
+    return 2;
+  char t[2048], l[2048];
+  best_stream_info(s, t, sizeof t);
+  lower(t, l, sizeof l);
+  blank(l, "._-[]()");
+  const BestLangs *was = curLangs;
+  curLangs = langs;
+  int r = tier_of(t, l, NULL);
+  curLangs = was;
+  return r < 0 ? 2 : r;
+}
+int best_langs_eq(const BestLangs *a, const BestLangs *b) {
+  return !strcmp(a->pri, b->pri) && !strcmp(a->fb, b->fb) && !strcmp(a->subs, b->subs);
 }
 
 #ifdef SB_BEST_PURE
@@ -1142,6 +1365,7 @@ static struct {
   int on, done, fin, wait, said3, t12, t30, dur;
   double t0;
   char type[16], vid[80];
+  BestLangs langs; /* the languages of this choice, fixed when it starts */
   Stream *all;
   int n, cap;
   BestStatusCb status;
@@ -1183,7 +1407,7 @@ static void decide(int force) {
     if (!was_skipped(&F.all[i]))
       l[nl++] = &F.all[i]; /* never one that just failed */
   BestRate r;
-  const Stream *b = best_pick(l, nl, F.dur, NULL, -1, &r);
+  const Stream *b = best_pick_l(l, nl, F.dur, NULL, -1, &r, &F.langs);
   free(l);
   if (!b) {
     if (!F.done && el < 30)
@@ -1251,10 +1475,8 @@ unsigned best_choose(const char *type, const char *vid, int durMin, BestStatusCb
   static unsigned tokN;
   flow_end();
   memset(&F, 0, sizeof F);
-  {
-    const char *au = store_get("defaultAudioTrack", ""), *su = store_get("subsLang", "");
-    best_set_langs(au, su);
-  } /* the user's audio and subtitle languages, for this choice */
+  audiolang_langs(type, vid, &F.langs); /* the user's audio and subtitle languages, for this choice (from the
+                                           arguments: F was just cleared) */
   F.tok = ++tokN;
   F.on = 1;
   F.wait = -1;

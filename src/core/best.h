@@ -58,6 +58,19 @@ StreamCache best_stream_cache_label(const char *name, const char *description);
    carries, and in each the ones whose sound plays here before the DTS / TrueHD-only ones; NULL when nothing is left. c
    NULL = the kept caps (or a 1080p panel), mbps < 0 = the measured speed */
 const Stream *best_pick(const Stream *const *list, int n, double durMin, const TvCaps *c, double mbps, BestRate *out);
+/* the languages one choice is scored for, as 3-letter codes: pri first (none: no language ordering), then fb (the
+   default language when Force original language put the title's own first), subs for "vost" style streams. Every
+   screen and the Play choice keep their own copy, so one never scores with another's (core/audiolang.h fills it) */
+typedef struct {
+  char pri[4], fb[4], subs[4];
+} BestLangs;
+const Stream *best_pick_l(const Stream *const *list, int n, double durMin, const TvCaps *c, double mbps,
+                          BestRate *out, const BestLangs *langs);
+/* how a stream's text fits the languages: 0 names pri, 1 names fb, 2 names none (or English, or "multi"), 3 names only
+   others. 2 when langs is NULL or has no pri. For ordering each addon's streams */
+int best_lang_tier(const Stream *s, const BestLangs *langs);
+int best_langs_eq(const BestLangs *a, const BestLangs *b);
+int best_lang_known(const char *code); /* a 3-letter code the stream text is read for ("tam" 1, "xyz" 0) */
 /* the running time used for bitrates: the title's own, else 45 min an episode, 110 a film */
 int best_dur(const cJSON *meta, const char *type);
 /* the text a stream is read from (name or addon, title, file name), as the player reads it */

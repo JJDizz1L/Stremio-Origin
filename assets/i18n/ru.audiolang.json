@@ -1,0 +1,6 @@
+{
+"Force original language": "Всегда язык оригинала",
+"A title in the language it was made in when a stream has it. Otherwise the default language": "Фильм на языке оригинала, если он есть в потоке. Иначе язык по умолчанию",
+"Streams in this language come first, and the player picks its track": "Потоки на этом языке идут первыми, и плеер выбирает его дорожку",
+"Tamil": "Тамильский", "Telugu": "Телугу", "Malayalam": "Малаялам", "Kannada": "Каннада", "Bengali": "Бенгальский", "Marathi": "Маратхи", "Punjabi": "Панджаби"
+}

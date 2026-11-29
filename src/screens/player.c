@@ -23,6 +23,7 @@
 #include <time.h>
 #include "core/p2p.h"
 #include "core/mkvsubs.h"
+#include "core/audiolang.h"
 #include "core/best.h"
 #include "core/trailer.h"
 #include "core/tmdb.h"
@@ -471,6 +472,8 @@ static struct {
   int locDone;
   int curAud;
   int autoAudDone;
+  int langsSet; /* langPri, langFb: the audio languages for this playback, fixed the first time asked */
+  char langPri[4], langFb[4];
   int didResume;
   struct {
     double playAt;
@@ -1862,18 +1865,38 @@ static void audio_read(AudioTracks *a) {
     i--;
   }
 }
+/* the languages to look for among the file's tracks, best first: the wanted one, its Portuguese partner (pob / por),
+   the next one (Force original language: the default), its partner. Fixed for this playback the first time asked, so
+   an original language that comes in later never switches the sound mid-film */
+static int want_order(const char *out[4]) {
+  if (!P.langsSet) {
+    audiolang_for(P.type, P.id, P.langPri, P.langFb);
+    P.langsSet = 1;
+  }
+  int n = 0;
+  const char *two[2] = { P.langPri, P.langFb };
+  for (int k = 0; k < 2; k++) {
+    if (!two[k][0])
+      continue;
+    out[n++] = two[k];
+    const char *f = subs_lang_fallback(two[k]);
+    if (f)
+      out[n++] = f;
+  }
+  return n;
+}
 static int audio_file_default(const AudioTracks *a) {
-  const char *want =
-      !strcmp(store_get("enableDefaultAudioTrack", "true"), "true") ? store_get("defaultAudioTrack", "eng") : "";
-  const char *fallback = subs_lang_fallback(want);
+  const char *want[4];
+  int nw = want_order(want);
   int pick = 0, score = -1;
   for (int i = 0; i < a->nFile; i++) {
     const char *lang = a->file[i].lang;
     int rank = a->file[i].def;
-    if (*want && lang_match(lang, want))
-      rank += 4;
-    else if (fallback && lang_match(lang, fallback))
-      rank += 2;
+    for (int k = 0; k < nw; k++)
+      if (lang_match(lang, want[k])) {
+        rank += 2 * (4 - k); /* (a language always above the file's own default flag) */
+        break;
+      }
     if (rank > score) {
       score = rank;
       pick = i;
@@ -1923,14 +1946,15 @@ static void auto_audio(void) {
     return;
   if (!SB_WINDOWED && (video_audio_unsupported() || (mkv && (mkv_listed(mkv) || mkv_state(mkv) != MKV_FALLBACK))))
     return; /* dts_tick uses the file's tracks, including any the TV omits */
-  const char *want = store_get("defaultAudioTrack", "eng");
-  if (!*want)
+  const char *want[4];
+  int nw = want_order(want);
+  if (!nw)
     return;
   VidTrack ts[AUDIO_MAX];
   int n = video_audio_tracks(ts, AUDIO_MAX);
-  for (const char *w = want; w; w = w == want ? subs_lang_fallback(want) : NULL)
+  for (int k = 0; k < nw; k++)
     for (int i = 0; i < n; i++)
-      if (lang_match(ts[i].lang, w)) {
+      if (lang_match(ts[i].lang, want[k])) {
         set_audio(ts[i].idx, -1);
         return;
       }
