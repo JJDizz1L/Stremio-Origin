@@ -8,6 +8,7 @@
 #                                              with every package as its own file
 # Each platform's updater picks its own file from the release (src/platform/<target>/target.h, SB_PKG_KIND).
 # GH_AS=<account>: gh switches to that account for the push and the release, and back to the one it was on afterwards.
+# NO_MAC=1: publish without the macOS DMG (as 3.0.10 on); Macs keep the last release that had one.
 # Publish only when the maintainer says so.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/paths.sh"
@@ -72,10 +73,13 @@ publish)
   NOTES="${3:-}"; [ -f "$NOTES" ] || die "no notes file"
   for f in "${FILES[@]}"; do [ -f "$D/$f" ] || die "missing dist/$V/$f: run build first"; done
   [ "$(cat "$D/COMMIT" 2>/dev/null)" = "$(g rev-parse HEAD)" ] || die "dist/$V was not built from this commit: run build again"
-  for f in "${MAC_FILES[@]}"; do [ -f "$D/$f" ] || die "missing dist/$V/$f: run tools/release.sh mac $V on a Mac and copy it here"; done
-  [ "$(cat "$D/COMMIT.macos" 2>/dev/null)" = "$(g rev-parse HEAD)" ] || die "the Mac's DMG was not built from this commit: run mac again"
-  [ "$(sha256sum "$D/${MAC_FILES[0]}" | cut -c1-64)" = "$(cut -c1-64 "$D/${MAC_FILES[1]}")" ] || die "the Mac DMG does not match its .sha256"
-  FILES+=("${MAC_FILES[@]}")
+  if [ "${NO_MAC:-}" = 1 ]; then echo "NO_MAC=1: no macOS DMG in this release (Macs stay on the last one that had it)"
+  else
+    for f in "${MAC_FILES[@]}"; do [ -f "$D/$f" ] || die "missing dist/$V/$f: run tools/release.sh mac $V on a Mac and copy it here (or NO_MAC=1)"; done
+    [ "$(cat "$D/COMMIT.macos" 2>/dev/null)" = "$(g rev-parse HEAD)" ] || die "the Mac's DMG was not built from this commit: run mac again"
+    [ "$(sha256sum "$D/${MAC_FILES[0]}" | cut -c1-64)" = "$(cut -c1-64 "$D/${MAC_FILES[1]}")" ] || die "the Mac DMG does not match its .sha256"
+    FILES+=("${MAC_FILES[@]}")
+  fi
   [ -z "$(g status --porcelain)" ] || die "uncommitted changes"
   [ "$(sha256sum "$D/${FILES[0]}" | cut -c1-64)" = "$(cut -c1-64 "$D/${FILES[1]}")" ] || die "the IPK does not match its .sha256"
   [ "$(sha256sum "$D/${FILES[5]}" | cut -c1-64)" = "$(cut -c1-64 "$D/${FILES[6]}")" ] || die "the Windows setup does not match its .sha256"
