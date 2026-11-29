@@ -1048,6 +1048,27 @@ static void t_kind_chosen(void) {
             "tab %c page, main %s: %d of %d rows in it (%d in the first 8), none in %s", kind, mains[m], onPage, rows,
             early, other);
     }
+    /* series rows of the smaller cinemas ask far fewer votes than films (and than Hindi's), under their own cache key */
+    if (kind == 't')
+      for (int m = 0; m < 2; m++) {
+        RecLang L[2] = { { "", 1, 1.0f }, { "en", 1, 0.6f } };
+        snprintf(L[0].code, sizeof L[0].code, "%s", m ? "ml" : "hi");
+        int nh, nd;
+        kind_chosen_page(seeds, 8, &t, L, 2, 't', 0, home, &nh, d, &nd, in, &pg);
+        int act = -1, pp = -1;
+        for (int i = 0; i < nd; i++) {
+          if (!strncmp(d[i].key, "act|", 4) && !strcmp(d[i].lang, L[0].code))
+            act = i;
+          if (!strncmp(d[i].key, "pp|", 3) && !strcmp(d[i].lang, L[0].code))
+            pp = i;
+        }
+        const char *wantAct = m ? "vote_count.gte=25" : "vote_count.gte=100",
+                   *wantPp = m ? "vote_count.gte=1" : "vote_count.gte=40";
+        int sfx = act >= 0 && has(d[act].key, "|s");
+        CHECK(act >= 0 && pp >= 0 && has(d[act].path, wantAct) && has(d[pp].path, wantPp) && sfx == m,
+              "series in %s: best-rated asks %s, popular %s, key %s (%s | %s)", L[0].code, wantAct, wantPp,
+              m ? "with |s" : "as before", act >= 0 ? d[act].path : "-", pp >= 0 ? d[pp].path : "-");
+      }
     /* eight chosen languages: each has a row on the tab, and genre rows still come after them (small TV too) */
     for (int low = 0; low < 2; low++) {
       static const char *C8[8] = { "hi", "ta", "te", "ml", "kn", "bn", "mr", "en" };
