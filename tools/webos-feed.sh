@@ -23,7 +23,9 @@ die() { echo "STOPPED: $*"; exit 1; }
 IPK="${APPID}_${V}_arm.ipk"
 DG="$(gh api "repos/$SLUG/releases/tags/v$V" --jq ".assets[] | select(.name == \"$IPK\") | .digest")"
 [[ "$DG" =~ ^sha256:[0-9a-f]{64}$ ]] || die "no $IPK with a digest in release v$V"
-PY="$(command -v python3 || command -v python)" || die "no python"
+PY=""; for c in python3 python py; do   # the first that runs Python 3: on Windows, python3 can be the Microsoft Store stub, which only fails
+  p="$(command -v "$c")" && "$p" -c 'import sys; sys.exit(sys.version_info[0] != 3)' >/dev/null 2>&1 && { PY="$p"; break; }
+done; [ -n "$PY" ] || die "no Python 3 (python3, python or py)"
 ASSETS="$(gh api "repos/$SLUG/releases/tags/v$V" --jq '.assets[] | .name + " " + .digest')"
 OLDID=tv.stremioorigin.app
 mkdir -p "$SITE/webos/api/apps/$APPID" "$SITE/webos/api/apps/$OLDID" "$SITE/updates/$APPID"
