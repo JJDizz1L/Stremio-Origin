@@ -1,22 +1,34 @@
 #include "core/subs.h"
 #include <ctype.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <strings.h>
 #include <string.h>
 
-/* ---- language codes ---- */
-static const char *ALIAS[][2] = {
-  { "en", "eng" },  { "ar", "ara" },  { "fr", "fre" }, { "fra", "fre" }, { "es", "spa" },  { "spl", "spa" },
-  { "de", "ger" },  { "deu", "ger" }, { "it", "ita" }, { "pt", "por" },   { "ru", "rus" },
-  { "tr", "tur" },  { "pl", "pol" },  { "nl", "dut" }, { "nld", "dut" }, { "sv", "swe" },  { "he", "heb" },
-  { "iw", "heb" },  { "hi", "hin" },  { "ja", "jpn" }, { "ko", "kor" },  { "zh", "chi" },  { "zho", "chi" },
-  { "ro", "rum" },  { "ron", "rum" }, { "el", "gre" }, { "ell", "gre" }, { "cs", "cze" },  { "ces", "cze" },
-  { "fa", "per" },  { "fas", "per" }, { "da", "dan" }, { "fi", "fin" },  { "no", "nor" },  { "nb", "nor" },
-  { "nob", "nor" }, { "hu", "hun" },  { "bg", "bul" }, { "uk", "ukr" },  { "sr", "srp" },  { "hr", "hrv" },
-  { "sk", "slo" },  { "slk", "slo" }, { "sl", "slv" }, { "id", "ind" },  { "ms", "may" },  { "msa", "may" },
-  { "th", "tha" },  { "vi", "vie" },  { "ta", "tam" }, { "te", "tel" },  { "ml", "mal" },  { "kn", "kan" },
-  { "bn", "ben" },  { "mr", "mar" },  { "pa", "pan" }, { "ur", "urd" },  { NULL, NULL }
-};
+typedef struct {
+  const char *code, *name;
+} Language;
+typedef struct {
+  const char *code;
+  unsigned short index;
+} LanguageCode;
+#include "core/language_catalog_data.h"
+
+int subs_lang_count(void) {
+  return sizeof LANG_CATALOG / sizeof *LANG_CATALOG;
+}
+const char *subs_lang_option(int i, const char **name) {
+  *name = LANG_CATALOG[i].name;
+  return LANG_CATALOG[i].code;
+}
+static int compare_code(const void *key, const void *entry) {
+  return strcmp(key, ((const LanguageCode *)entry)->code);
+}
+static const Language *standard_language(const char *code) {
+  const LanguageCode *entry = bsearch(code, LANG_CODES, sizeof LANG_CODES / sizeof *LANG_CODES,
+                                      sizeof *LANG_CODES, compare_code);
+  return entry ? &LANG_CATALOG[entry->index] : NULL;
+}
 /* a track's language as a name (the player's chips and lists) */
 static const char *LANGS[][2] = {
   { "en", "English" },     { "eng", "English" },    { "fr", "French" },      { "fre", "French" },
@@ -114,9 +126,9 @@ static const char *canonical(const char *code, char key[4]) {
     if (!strcmp(key, "pt") && code[len] && !strncasecmp(code + len + 1, "BR", 2) &&
         (!code[len+3] || code[len+3]=='-' || code[len+3]=='_'))
       return "pob";
-    const char *alias = lookup(ALIAS, key);
-    if (alias)
-      return alias;
+    const Language *language = standard_language(key);
+    if (language)
+      return language->code;
     return lookup(LANGS,key) || lookup(SUBNAMES,key) ? key : code;
   }
   for (int i=0; REGIONS[i][0]; i++)
@@ -124,8 +136,8 @@ static const char *canonical(const char *code, char key[4]) {
       return REGIONS[i][1];
   for (int i=0; LANGS[i][0]; i++)
     if (!strcasecmp(code, LANGS[i][1])) {
-      const char *alias = lookup(ALIAS, LANGS[i][0]);
-      return alias ? alias : LANGS[i][0];
+      const Language *language = standard_language(LANGS[i][0]);
+      return language ? language->code : LANGS[i][0];
     }
   return code;
 }
@@ -148,7 +160,14 @@ const char *subs_lang_fallback(const char *wanted) {
 }
 const char *subs_lang_name(const char *code) {
   char key[4];
-  return lookup(LANGS, canonical(code,key));
+  const char *lang = canonical(code, key);
+  const char *name = lookup(LANGS, lang);
+  if (name)
+    return name;
+  if (strcmp(lang, "spl") && (name = lookup(SUBNAMES, lang)))
+    return name;
+  const Language *language = standard_language(lang);
+  return language ? language->name : NULL;
 }
 const char *subs_sub_name(const char *code) {
   const char *name = code ? lookup(SUBNAMES,code) : NULL;
@@ -157,5 +176,5 @@ const char *subs_sub_name(const char *code) {
   char key[4];
   const char *lang = canonical(code,key);
   name = lookup(SUBNAMES,lang);
-  return name ? name : lookup(LANGS,lang);
+  return name ? name : subs_lang_name(lang);
 }

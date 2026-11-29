@@ -18,6 +18,8 @@ void subs_load(const char *url, void (*cb)(int status, Cue *cues, int n, void *u
 void subs_pump(void); /* every frame while the player is open */
 void subs_free(Cue *c, int n);
 /* languages: one canonical code per language whatever the source uses (639-2 B/T, 639-1, BCP-47) */
+int subs_lang_count(void);
+const char *subs_lang_option(int i, const char **name); /* index below count, borrowed code and name */
 const char *subs_lang_canon(const char *code, char *out, size_t cap);
 const char *subs_lang_fallback(const char *wanted);
 int subs_lang_match(const char *a, const char *b);

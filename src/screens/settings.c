@@ -3,6 +3,8 @@
    row to row; switches flip with OK, choices drill in (the settings slide out to the left, the choices come in
    from the right); the accent blobs drift behind (app.c, shared with Search); a key-hint bar at the bottom. */
 #include "screens/settings.h"
+#include <SDL2/SDL.h>
+#include <ctype.h>
 #ifndef SB_PRECISE_POINTER_NAV
 #define SB_PRECISE_POINTER_NAV 0
 #endif
@@ -22,6 +24,7 @@
 #include "ui/widgets.h"
 #include "ui/sound.h"
 #include "ui/orbs.h"
+#include "ui/osk.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -94,7 +97,7 @@ typedef struct {
 static const Opt OO[] = { { "true", "On" }, { "false", "Off" } };
 static const Opt SVOL[] = { { "10", "10%" }, { "20", "20%" }, { "30", "30%" }, { "40", "40%" }, { "50", "50%" },
                             { "60", "60%" }, { "70", "70%" }, { "80", "80%" }, { "90", "90%" }, { "100", "100%" } };
-static const Opt LANG_OPTS[] = { { "", "Off" },         { "eng", "English" },    { "ara", "Arabic" },
+static const Opt COMMON_LANGUAGES[] = { { "", "Off" },         { "eng", "English" },    { "ara", "Arabic" },
                                  { "fre", "French" },   { "spa", "Spanish" },    { "ger", "German" },
                                  { "ita", "Italian" },  { "por", "Portuguese" }, { "pob", "Portuguese (Brazil)" }, { "rus", "Russian" },
                                  { "tur", "Turkish" },  { "pol", "Polish" },     { "dut", "Dutch" },
@@ -103,6 +106,75 @@ static const Opt LANG_OPTS[] = { { "", "Off" },         { "eng", "English" },   
                                  { "kan", "Kannada" },  { "ben", "Bengali" },    { "mar", "Marathi" },
                                  { "pan", "Punjabi" },
                                  { "jpn", "Japanese" }, { "kor", "Korean" },     { "chi", "Chinese" } };
+static const char allLanguages[] = "All languages";
+static const char searchLanguages[] = "Search languages";
+static Opt *languageChoices;
+static Setting languagePicker;
+static Osk languageKeyboard;
+static int languageEditing, languageAll;
+static char languageQuery[96], languageDraft[96], savedLanguage[16];
+
+static int is_track_language(const Setting *o) {
+  return !strcmp(o->k, "subsLang") || !strcmp(o->k, "defaultAudioTrack");
+}
+static int choice_selected(const Setting *o, int i, const char *value) {
+  const char *code = o->opts[i].v;
+  return code != searchLanguages && code != allLanguages &&
+         (!strcmp(code, value) || (is_track_language(o) && subs_lang_match(code, value)));
+}
+static int contains_folded(const char *text, const char *query) {
+  for (; *text; text++) {
+    size_t i = 0;
+    while (query[i] && text[i] &&
+           tolower((unsigned char)query[i]) == tolower((unsigned char)text[i]))
+      i++;
+    if (!query[i])
+      return 1;
+  }
+  return !*query;
+}
+static int prepare_language_picker(const Setting *o, int all) {
+  if (!languageChoices) {
+    size_t capacity = subs_lang_count() + sizeof COMMON_LANGUAGES / sizeof *COMMON_LANGUAGES + 2;
+    languageChoices = malloc(capacity * sizeof *languageChoices);
+  }
+  if (!languageChoices)
+    return 0;
+
+  languagePicker = *o;
+  languagePicker.opts = languageChoices;
+  int n = 0;
+  if (!all) {
+    languageChoices[n++] = (Opt){ allLanguages, allLanguages };
+    for (int i = 0; i < o->nopts; i++)
+      languageChoices[n++] = o->opts[i];
+    const char *saved = store_get(o->k, o->d);
+    const char *name = subs_lang_name(saved);
+    int listed = 0;
+    for (int i = 0; i < o->nopts; i++)
+      listed |= choice_selected(o, i, saved);
+    if (!listed && name) {
+      subs_lang_canon(saved, savedLanguage, sizeof savedLanguage);
+      languageChoices[n++] = (Opt){ savedLanguage, name };
+    }
+  } else {
+    languageChoices[n++] = (Opt){ searchLanguages, searchLanguages };
+    char codeQuery[16];
+    subs_lang_canon(languageQuery, codeQuery, sizeof codeQuery);
+    for (int i = 0; i < subs_lang_count(); i++) {
+      const char *name;
+      const char *code = subs_lang_option(i, &name);
+      if (!*languageQuery || contains_folded(T(name), languageQuery) || contains_folded(name, languageQuery) ||
+          contains_folded(code, languageQuery) || !strcmp(code, codeQuery))
+        languageChoices[n++] = (Opt){ code, name };
+    }
+    if (n == 1)
+      languageChoices[0].lb = "No results. Search again";
+  }
+  languageAll = all;
+  languagePicker.nopts = n;
+  return 1;
+}
 static const Opt SEEK[] = { { "5", "5s" }, { "10", "10s" }, { "15", "15s" }, { "20", "20s" }, { "30", "30s" } };
 static const Opt DTSM[] = {
   { "auto", "Auto" }, { "convert", "Convert" }, { "off", "Off" }
@@ -638,7 +710,7 @@ static void build(void) {
   set_s(&playBase[6], "bgTrailerVol", "Volume", "The sound comes up softly to this level", SVOL, 10, "70");
   playBase[6].sub = 1; /* (shown right under the trailers while they are on: play_layout; drawn as theirs, set in) */
   usb_row();
-  set_s(&subsS[0], "subsLang", "Default subtitles", "Chosen by itself when a film starts", LANG_OPTS, sizeof LANG_OPTS / sizeof *LANG_OPTS, "eng");
+  set_s(&subsS[0], "subsLang", "Default subtitles", "Chosen by itself when a film starts", COMMON_LANGUAGES, sizeof COMMON_LANGUAGES / sizeof *COMMON_LANGUAGES, "eng");
   set_s(&subsS[1], "subsProvider", "Preferred subtitle add-on",
         "A matching track from this add-on takes priority over subtitles in the file", subProviderOpts, 1, "");
   subs_provider_opts();
@@ -655,8 +727,8 @@ static void build(void) {
   set_s(&audS[naud++], "enableDefaultAudioTrack", "Auto audio track",
         "Pick the audio language below when a film has several", OO, 2, "true");
   set_s(&audS[naud++], "defaultAudioTrack", "Default audio language",
-        "Streams in this language come first, and the player picks its track", LANG_OPTS + 1,
-        sizeof LANG_OPTS / sizeof *LANG_OPTS - 1, "eng");
+        "Preferred language for audio tracks", COMMON_LANGUAGES + 1,
+        sizeof COMMON_LANGUAGES / sizeof *COMMON_LANGUAGES - 1, "eng");
   set_s(&audS[naud++], "forceOrigAudio", "Force original language",
         "A title in the language it was made in when a stream has it. Otherwise the default language", OO, 2,
         "false");
@@ -766,6 +838,10 @@ static const char *val_text(const Setting *o, char *buf, size_t cap) {
   for (int i = 0; i < o->nopts; i++)
     if (!strcmp(o->opts[i].v, cur))
       return T(o->opts[i].lb);
+  if (is_track_language(o) && *cur) {
+    const char *name = subs_lang_name(cur);
+    return name ? T(name) : cur;
+  }
   return o->nopts ? T(o->opts[0].lb) : "";
 }
 /* a new category's settings come in from the side the focus moved to */
@@ -1304,6 +1380,64 @@ static void hl_draw(const Hl *p, float x, float w, float oy) {
 }
 
 /* ---- the drill-in choice list ---- */
+static Scroller phS[3];
+
+static const Setting *pick_setting(void) {
+  const Setting *o = &cats[S.cat].opts[S.idx];
+  return is_track_language(o) && languagePicker.nopts ? &languagePicker : o;
+}
+static void language_text(const char *text);
+
+static void start_language_search(void) {
+  snprintf(languageDraft, sizeof languageDraft, "%s", languageQuery);
+  languageEditing = 1;
+  setScreen.text = language_text;
+  if (form_touch())
+    SDL_StartTextInput();
+  else
+    osk_open(&languageKeyboard);
+}
+static void show_language_choices(int all, int first) {
+  if (!prepare_language_picker(&cats[S.cat].opts[S.idx], all))
+    return;
+  S.pick = first < languagePicker.nopts ? first : 0;
+#if SB_PRECISE_POINTER_NAV
+  pointerScroll &= ~SCROLL_CHOICES;
+#endif
+  tween_set(&S.pickY, 0);
+  memset(&S.hp, 0, sizeof S.hp);
+  scroller_set(&phS[2], 0);
+}
+static void stop_language_search(int apply) {
+  languageEditing = 0;
+  setScreen.text = NULL;
+  if (form_touch())
+    SDL_StopTextInput();
+  else
+    osk_close(&languageKeyboard);
+  if (apply) {
+    snprintf(languageQuery, sizeof languageQuery, "%s", languageDraft);
+    show_language_choices(1, 1);
+  }
+}
+static void leave(void) {
+  if (languageEditing)
+    stop_language_search(0);
+}
+static void language_text(const char *text) {
+  if (!languageEditing)
+    return;
+  size_t len = strlen(languageDraft);
+  if (!strcmp(text, "\b")) {
+    if (len) {
+      do {
+        len--;
+      } while (len && ((unsigned char)languageDraft[len] & 0xc0) == 0x80);
+      languageDraft[len] = 0;
+    }
+  } else if (strlen(text) < sizeof languageDraft - len)
+    strcpy(languageDraft + len, text);
+}
 static void open_pick(void) {
 #if SB_PRECISE_POINTER_NAV
   pointerScroll &= ~SCROLL_CHOICES;
@@ -1311,10 +1445,16 @@ static void open_pick(void) {
   const Setting *o = &cats[S.cat].opts[S.idx];
   if (o == &subsS[1])
     subs_provider_opts();
+  languagePicker.nopts = 0;
+  languageAll = 0;
+  languageQuery[0] = 0;
+  if (is_track_language(o))
+    prepare_language_picker(o, 0);
+  o = pick_setting();
   const char *cur = cur_val(o);
   S.pick = 0;
   for (int j = 0; j < o->nopts; j++)
-    if (!strcmp(o->opts[j].v, cur))
+    if (choice_selected(o, j, cur))
       S.pick = j;
   S.zone = 2;
   tween_to(&S.pkA, 1, 0.22f, EASE_CSS_EASE);
@@ -1329,15 +1469,30 @@ static void close_pick(void) {
   tween_to(&S.pkA, 0, 0.22f, EASE_CSS_EASE);
   tween_to(&S.pkX, 0, 0.26f, EASE_SNAP);
 }
-static void close_pick(void);
+static void back_from_pick(void) {
+  if (languageAll)
+    show_language_choices(0, 0);
+  else
+    close_pick();
+}
 static int key(int k) {
+  if (languageEditing) {
+    if (k == K_BACK) {
+      stop_language_search(0);
+    } else if ((form_touch() || (plat_text_input() && !app_ptr_pressing())) && k == K_OK) {
+      stop_language_search(1);
+    } else if (!form_touch() && osk_key(&languageKeyboard, k, languageDraft, sizeof languageDraft) == 2) {
+      stop_language_search(1);
+    }
+    return 1;
+  }
 #if SB_PRECISE_POINTER_NAV
   if (k == K_UP || k == K_DOWN || k == K_LEFT || k == K_RIGHT)
     pointerScroll = 0;
 #endif
   if (form_touch() && k == K_BACK) {
     if (S.zone == 2) {
-      close_pick();
+      back_from_pick();
       return 1;
     }
     if (S.zone == 1) {
@@ -1349,7 +1504,7 @@ static int key(int k) {
   if (k == K_OK)
     hl_press(S.zone == 0 ? &S.hc : S.zone == 2 ? &S.hp : &S.ho);
   if (S.zone == 2) {
-    Setting *o = &cats[S.cat].opts[S.idx];
+    const Setting *o = pick_setting();
     if (k == K_UP) {
       if (S.pick > 0)
         S.pick--;
@@ -1364,11 +1519,20 @@ static int key(int k) {
       nudge_start(&S.nudge, k);
     else if (k == K_OK) {
       const char *v = o->opts[S.pick].v;
+      if (v == allLanguages) {
+        languageQuery[0] = 0;
+        show_language_choices(1, 0);
+        return 1;
+      }
+      if (v == searchLanguages) {
+        start_language_search();
+        return 1;
+      }
       close_pick();
-      set_val(o, v, 0);
+      set_val(&cats[S.cat].opts[S.idx], v, 0);
       return 1;
     } else if (k == K_LEFT || k == K_BACK) {
-      close_pick();
+      back_from_pick();
       return 1;
     }
     return 1;
@@ -1470,10 +1634,10 @@ static int key(int k) {
     nudge_start(&S.nudge, k);
   else if ((k == K_LEFT || k == K_RIGHT) && op && !op->action &&
            op->nopts > 0) { /* flick through the values: applied at once */
-    if (!strcmp(op->k, "uiLang")) {
+    if (!strcmp(op->k, "uiLang") || is_track_language(op)) {
       open_pick();
       return 1;
-    } /* a new language restarts the app: choose it in the list */
+    } /* language preferences use the full picker */
     if (is_switch(op)) {
       set_val(op, k == K_RIGHT ? "true" : "false", 0);
       return 1;
@@ -1573,6 +1737,7 @@ static int key(int k) {
 }
 static void tick_phone(float dt);
 static void tick(float dt) {
+  osk_tick(&languageKeyboard, dt);
   if (form_touch())
     tick_phone(dt);
   ab_tick();
@@ -1661,7 +1826,7 @@ static void tick(float dt) {
   hl_to(&S.ho, oz ? S.optY[S.idx] : 0, oz ? S.optH[S.idx] : 68, oz && !wnBtn,
         oz && S.idx < cats[S.cat].n && cats[S.cat].opts[S.idx].off ? WHITE_A(46) : SET_FOCUS);
   if (S.zone == 2) {
-    const Setting *o = &cats[S.cat].opts[S.idx];
+    const Setting *o = pick_setting();
     float height = PKH - (o == &lookS[0] ? LOOK_PICK_H : 0);
     float pb = S.pick * 72.0f + 68, pt = o->nopts * 72.0f - ROWGAP + 28, py = 0;
     if (pb > height - 72) {
@@ -2177,7 +2342,7 @@ void settings_pointer_wheel(float x, float y, float dy) {
     return;
   float panel = MX(CLX, CLW), categories = MX(WX, CATW);
   if (S.zone == 2) {
-    const Setting *o = &cats[S.cat].opts[S.idx];
+    const Setting *o = pick_setting();
     float preview = o == &lookS[0] ? LOOK_PICK_H : 0;
     if (over_scroll_pane(x, panel, CLW) && y >= PKY + preview && y < PKY + PKH)
       scroll_pane(&S.pickY, SCROLL_CHOICES, choices_height(o), PKH - preview, dy);
@@ -2360,7 +2525,6 @@ static void draw_row(const Setting *o, int i, float x, float y, float h, int f, 
 /* ---- a phone (core/form.h): the categories as a list, a tap opens one, its settings as rows (a switch flips where it
    is, a choice opens its list, an action runs), Back steps out. The rows are the TV's own (build(), set_val(), and
    key() applies them: a tap points the TV's selection at the row and presses OK) ---- */
-static Scroller phS[3];
 static int phLevel = -1;
 static void ph_cat(int i, int b) {
   (void)b;
@@ -2495,11 +2659,15 @@ static void draw_phone(void) {
       y += h;
     }
   } else {
-    Setting *o = &cats[S.cat].opts[S.idx];
+    const Setting *o = pick_setting();
     const char *cur = cur_val(o);
     for (int j = 0; j < o->nopts; j++) {
-      int on = !strcmp(o->opts[j].v, cur), pr = touch_pressed(NULL, ph_pick, j, 0);
       float h = 52;
+      if (y + h < top || y > bottom) {
+        y += h;
+        continue;
+      }
+      int on = choice_selected(o, j, cur), pr = touch_pressed(NULL, ph_pick, j, 0);
       if (pr)
         gfx_rrect(PH_M - 8, y, W + 16, h, 10, WHITE_A(18));
       const char *lb = !strcmp(o->k, "uiLang") ? i18n_lang_name(o->opts[j].v) : T(o->opts[j].lb);
@@ -2522,7 +2690,33 @@ static void tick_phone(float dt) {
   for (int i = 0; i < 3; i++)
     scroller_tick(&phS[i], dt);
 }
+static void language_search_button(int apply, int unused) {
+  (void)unused;
+  stop_language_search(apply);
+}
+static void draw_language_search(void) {
+  int phone = form_touch();
+  float width = phone ? SB_W - 32 : 880;
+  float x = (SB_W - width) / 2;
+  float y = phone ? phone_content_top() + 16 : (SB_H - osk_height() - 180) / 2;
+  gfx_rect(0, 0, SB_W, SB_H, PAGE);
+  line(T(searchLanguages), x, y, 56, phone ? 22 : 38, 700, SET_CURRENT, 0, width, ALIGN_LEFT);
+  gfx_rrect(x, y + 62, width, 56, 12, WHITE_A(26));
+  line(languageDraft[0] ? languageDraft : T("Language name or code"), x + 16, y + 62, 56, phone ? 17 : 26,
+       500, languageDraft[0] ? SET_CURRENT : SET_VALUE, 0, width - 32, ALIGN_LEFT);
+  if (phone) {
+    line(T("Cancel"), x, y + 130, 48, 17, 600, SET_CURRENT, 0, width / 2, ALIGN_LEFT);
+    hit_act(x, y + 130, width / 2, 48, language_search_button, 0, 0);
+    line(T("Search"), x + width, y + 130, 48, 17, 600, SET_CURRENT, 0, width / 2, ALIGN_RIGHT);
+    hit_act(x + width / 2, y + 130, width / 2, 48, language_search_button, 1, 0);
+  } else
+    osk_draw(&languageKeyboard, (SB_W - 832) / 2, y + 142, 832);
+}
 static void draw(void) {
+  if (languageEditing) {
+    draw_language_search();
+    return;
+  }
   if (form_touch()) {
     draw_phone();
     return;
@@ -2647,7 +2841,7 @@ static void draw(void) {
   }
   /* ---- the choices of one setting: drilled into, in the panel's place ---- */
   if (S.pkA.v > 0.001f && S.idx < cats[S.cat].n) {
-    const Setting *o = &cats[S.cat].opts[S.idx];
+    const Setting *o = pick_setting();
     float previewH = o == &lookS[0] ? LOOK_PICK_H : 0, listY = PKY + previewH, listH = PKH - previewH;
     float a = S.pkA.v, dx = 56 * (1 - S.pkX.v) * (rtl ? -1 : 1);
     if (S.zone == 2) {
@@ -2672,7 +2866,7 @@ static void draw(void) {
       float d = pt - stag(j + 2), e = d < 0.26f ? ease_apply(EASE_SNAP, d / 0.26f) : 1;
       if (e <= 0.001f)
         continue; /* each opening: they come in from the right, one after another */
-      int f = j == S.pick, on = !strcmp(o->opts[j].v, cur);
+      int f = j == S.pick, on = choice_selected(o, j, cur);
       float nx = f ? nudge_x(&S.nudge) : 0, ny = f ? nudge_y(&S.nudge) : 0, ex = 18 * (1 - e) * (rtl ? -1 : 1);
       if (S.zone == 2)
 #if SB_PRECISE_POINTER_NAV
@@ -2761,4 +2955,4 @@ static void draw(void) {
   }
 #endif
 }
-Screen setScreen = { enter, NULL, key, tick, draw, NULL, NULL, NULL };
+Screen setScreen = { enter, leave, key, tick, draw, NULL, NULL, NULL };

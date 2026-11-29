@@ -9,7 +9,7 @@ int main(void) {
     {"Portuguese (Brazil)","pob"}, {"Portuguese (BR)","pob"}, {"Português (Brasil)","pob"},
     {"Brazilian","pob"}, {"Brazilian Portuguese","pob"}, {"por","por"}, {"pt","por"},
     {"pt-PT","por"}, {"Portuguese","por"}, {"Português","por"}, {"English","eng"},
-    {"SPANISH","spa"}, {"French","fre"}, {"fra","fre"}, {"en-US","eng"},
+    {"SPANISH","spa"}, {"hr","hrv"}, {"sr-Latn","srp"}, {"CY-GB","wel"}, {"mri","mao"}, {"French","fre"}, {"fra","fre"}, {"en-US","eng"},
     {"Make English subtitles","Make English subtitles"}, {"Unlisted_Name","Unlisted_Name"}
   };
   char buf[64];
@@ -29,6 +29,17 @@ int main(void) {
   assert(!strcmp(subs_sub_name("pt-BR"),"Portuguese (BR)"));
   assert(!strcmp(subs_lang_name("pt-PT"),"Portuguese"));
   assert(!strcmp(subs_sub_name("spl"),"Spanish (LA)"));
+  assert(!strcmp(subs_lang_name("sh"), "Serbo-Croatian"));
+  assert(!strcmp(subs_lang_name("spl"), "Selepet"));
+  assert(!strcmp(subs_lang_name("hr"), "Croatian"));
+  assert(!strcmp(subs_lang_name("sr"), "Serbian"));
+  assert(subs_lang_count() > 7000);
+  for (int i = 0; i < subs_lang_count(); i++) {
+    const char *name;
+    const char *code = subs_lang_option(i, &name);
+    assert(*name && (strlen(code) == 2 || strlen(code) == 3));
+    assert(!strcmp(subs_lang_canon(code, buf, sizeof buf), code));
+  }
   puts("Subtitle language tests passed");
   return 0;
 }
