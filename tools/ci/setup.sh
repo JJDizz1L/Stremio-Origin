@@ -7,6 +7,8 @@
 #   official   the official Stremio Origin 1.0.0 IPK, unpacked -> $ORIGIN_BUILD/official (data/, ctl/, data.tar.gz,
 #              debian-binary), with the DTS converter Origin ships in place of 1.0.0's: libsbdts.so from Origin 3.0.13's
 #              IPK, checked against packaging/webos/libsbdts.sha256
+#   tizen      the Samsung build's sources in $ORIGIN_BUILD/src (SDL 2.30.12, zlib 1.3.1) and its sysroot, the webOS
+#              SDK's (EGL, GLES2, curl and PulseAudio for ARM soft-float: docs/tizen.md) -> $ORIGIN_BUILD/tizen/sysroot
 # A part already in place is left as it is. Downloads are kept in $ORIGIN_BUILD/dl.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/../paths.sh"
@@ -62,6 +64,18 @@ part_official() {
   echo "official: 1.0.0 unpacked in $o, libsbdts.so $(cut -c1-12 <<<"$want")"
 }
 
-[ $# -gt 0 ] || die "usage: tools/ci/setup.sh zig|webos-sdk|official ..."
-for p in "$@"; do case "$p" in zig) part_zig;; webos-sdk) part_webos_sdk;; official) part_official;; *) die "unknown part $p";; esac; done
+part_tizen() {
+  local s="$ORIGIN_BUILD/sdk/arm-webos-linux-gnueabi_sdk-buildroot/arm-webos-linux-gnueabi/sysroot" f
+  [ -d "$s/usr/include" ] || die "tizen needs the webOS SDK first (webos-sdk)"
+  mkdir -p "$ORIGIN_BUILD/src" "$ORIGIN_BUILD/tizen"
+  fetch https://www.libsdl.org/release/SDL2-2.30.12.tar.gz ac356ea55e8b9dd0b2d1fa27da40ef7e238267ccf9324704850d5d47375b48ea SDL2-2.30.12.tar.gz
+  fetch https://zlib.net/fossils/zlib-1.3.1.tar.gz 9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23 zlib-1.3.1.tar.gz
+  cp "$DL/SDL2-2.30.12.tar.gz" "$DL/zlib-1.3.1.tar.gz" "$ORIGIN_BUILD/src/"
+  [ -e "$ORIGIN_BUILD/tizen/sysroot" ] || ln -s "$s" "$ORIGIN_BUILD/tizen/sysroot"
+  for f in usr/include/EGL/egl.h usr/include/GLES2/gl2.h usr/include/curl/curl.h usr/include/pulse/pulseaudio.h usr/lib/libGLESv2.so usr/lib/pkgconfig/libpulse.pc; do
+    [ -e "$ORIGIN_BUILD/tizen/sysroot/$f" ] || die "the Tizen sysroot has no $f"; done
+}
+
+[ $# -gt 0 ] || die "usage: tools/ci/setup.sh zig|webos-sdk|official|tizen ..."
+for p in "$@"; do case "$p" in zig) part_zig;; webos-sdk) part_webos_sdk;; official) part_official;; tizen) part_tizen;; *) die "unknown part $p";; esac; done
 echo SETUP_OK

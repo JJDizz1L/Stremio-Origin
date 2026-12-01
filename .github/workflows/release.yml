@@ -1,7 +1,8 @@
-# The release packages, built on GitHub's runners (tools/release.sh build X.Y.Z --only <platform> on each).
-# For now a dry run only: started by hand, with placeholder app keys and no secrets, so the packages it makes have no
-# Nuvio sign-in and are for comparing with a local build, never for publishing. Releases are still published with
-# tools/release.sh publish.
+# The release packages, built on GitHub's runners: webOS, Android, Windows and Samsung with tools/release.sh build X.Y.Z
+# --only <platform>, the Mac's with tools/release.sh mac X.Y.Z, one runner each.
+# For now a dry run only: started by hand, with placeholder app keys, a throwaway Android signing key and no secrets, so
+# the packages it makes have no Nuvio sign-in, do not install over a released Android app, and are for comparing with a
+# local build, never for publishing. Releases are still published with tools/release.sh publish.
 name: Release
 
 on:
@@ -27,7 +28,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Tools
         run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends cmake ninja-build binutils
       - name: Zig, the webOS SDK, the official IPK
@@ -38,7 +39,7 @@ jobs:
         run: ENGINE_OUT="$RUNNER_TEMP/engine/libsbengine.so" bash tools/build-engine.sh webos
       - name: IPK
         run: ENGINE="$RUNNER_TEMP/engine/libsbengine.so" BUILD_ROOT="$RUNNER_TEMP/obuild" bash tools/release.sh build "$V" --only webos
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: webos-${{ inputs.version }}-dry-run
           path: dist/${{ inputs.version }}/
@@ -48,7 +49,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Tools
         run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends mingw-w64 nsis p7zip-full cmake ninja-build unzip python3-pil
       - name: Placeholder app keys (dry run)
@@ -59,8 +60,94 @@ jobs:
         run: bash tools/build-engine.sh windows
       - name: Setup and portable zip
         run: BUILD_ROOT="$RUNNER_TEMP/obuild" bash tools/release.sh build "$V" --only windows
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows-${{ inputs.version }}-dry-run
+          path: dist/${{ inputs.version }}/
+          if-no-files-found: error
+
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      NDK: /usr/local/lib/android/sdk/ndk/27.2.12479018
+      ABIS: arm64-v8a armeabi-v7a
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Tools
+        run: |
+          sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends cmake ninja-build unzip python3-pil
+          /usr/bin/python3 -c "import PIL"
+          echo "ANDROID_HOME=$ANDROID_SDK_ROOT" >> "$GITHUB_ENV"
+          echo "/usr/bin" >> "$GITHUB_PATH"   # (the system python3, which has Pillow)
+      - name: NDK 27.2, build-tools 35 and 34, android-35
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;27.2.12479018" "build-tools;35.0.0" "build-tools;34.0.0" "platforms;android-35" > /dev/null
+      - name: Placeholder app keys and a throwaway signing key (dry run)
+        run: |
+          mkdir -p "$HOME/origin-build/keys"
+          printf 'NUVIO_SUPABASE_URL=https://dry-run.invalid\nNUVIO_SUPABASE_ANON_KEY=dry-run\n' > "$HOME/origin-build/keys.env"
+          head -c 24 /dev/urandom | base64 | tr -d '/+=' > "$HOME/origin-build/keys/android-release.pass"
+          keytool -genkeypair -keystore "$HOME/origin-build/keys/android-release.jks" -storetype PKCS12 -alias stremioorigin \
+            -keyalg RSA -keysize 2048 -validity 1 -storepass "$(cat "$HOME/origin-build/keys/android-release.pass")" \
+            -keypass "$(cat "$HOME/origin-build/keys/android-release.pass")" -dname "CN=Origin dry run" > /dev/null
+          sha="$(keytool -list -v -keystore "$HOME/origin-build/keys/android-release.jks" -storepass "$(cat "$HOME/origin-build/keys/android-release.pass")" \
+            -alias stremioorigin | sed -n 's/.*SHA256: //p' | tr -d ':' | tr 'A-F' 'a-f')"
+          echo "ANDROID_CERT_SHA256=$sha" >> "$GITHUB_ENV"
+      - name: Libraries (SDL2, mbedTLS, curl)
+        run: bash tools/android/build-deps.sh
+      - name: P2P engines
+        run: bash tools/build-engine.sh android-arm64-v8a && bash tools/build-engine.sh android-armeabi-v7a
+      - name: APKs
+        run: BUILD_ROOT="$RUNNER_TEMP/obuild" bash tools/release.sh build "$V" --only android
+      - uses: actions/upload-artifact@v7
+        with:
+          name: android-${{ inputs.version }}-dry-run
+          path: dist/${{ inputs.version }}/
+          if-no-files-found: error
+
+  tizen:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: "8.0.x"
+      - name: Tools
+        run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends cmake ninja-build pkg-config unzip
+      - name: Zig, the webOS SDK (its sysroot), SDL and zlib sources
+        run: bash tools/ci/setup.sh zig webos-sdk tizen
+      - name: Placeholder app keys (dry run)
+        run: printf 'NUVIO_SUPABASE_URL=https://dry-run.invalid\nNUVIO_SUPABASE_ANON_KEY=dry-run\n' > "$HOME/origin-build/keys.env"
+      - name: TPK (with its P2P engine)
+        run: BUILD_ROOT="$RUNNER_TEMP/obuild" bash tools/release.sh build "$V" --only tizen
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tizen-${{ inputs.version }}-dry-run
+          path: dist/${{ inputs.version }}/
+          if-no-files-found: error
+
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+      - name: Tools
+        run: brew install ninja || true; command -v cmake ninja
+      - name: Placeholder app keys (dry run)
+        run: mkdir -p "$HOME/origin-build" && printf 'NUVIO_SUPABASE_URL=https://dry-run.invalid\nNUVIO_SUPABASE_ANON_KEY=dry-run\n' > "$HOME/origin-build/keys.env"
+      - name: Libraries (SDL2.framework, libmpv, OpenSSL 3.5)
+        run: bash tools/macos/build-deps.sh
+      - name: P2P engine
+        run: bash tools/build-engine.sh mac
+      - name: DMG
+        run: bash tools/release.sh mac "$V"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos-${{ inputs.version }}-dry-run
           path: dist/${{ inputs.version }}/
           if-no-files-found: error

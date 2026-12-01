@@ -12,6 +12,8 @@
 # Each platform's updater picks its own file from the release (src/platform/<target>/target.h, SB_PKG_KIND).
 # GH_AS=<account>: gh switches to that account for the push and the release, and back to the one it was on afterwards.
 # NO_MAC=1: publish without the macOS DMG (as 3.0.10 on); Macs keep the last release that had one.
+# ANDROID_CERT_SHA256=<sha>: build checks the APKs against this certificate instead of the release one. Only for the
+# release workflow's dry runs, which sign with a throwaway key: such APKs never install over a released one.
 # Publish only when the maintainer says so.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/paths.sh"
@@ -67,10 +69,14 @@ build)
     bash "$ROOT/tools/android/build-apk.sh" --clean
     for k in android-arm64 android-armv7 android; do cp "$BUILD_ROOT/android/apk/${APPID}_${V}_$k.apk" "$D/"; done
     cp "$D/${APPID}_${V}_android.apk" "$D/${APPID}_${V}_android-phone-beta.apk"
-    cert="$(tr -d '[:space:]' < "$ROOT/packaging/android/release-cert.sha256")"
+    cert="${ANDROID_CERT_SHA256:-$(tr -d '[:space:]' < "$ROOT/packaging/android/release-cert.sha256")}"
     for f in "$D"/*.apk; do
       got="$("${ANDROID_HOME:-$HOME/android-sdk}/build-tools/35.0.0/apksigner" verify --print-certs "$f" | grep -m1 'SHA-256' | sed 's/.*: //')"
       [ "$got" = "$cert" ] || die "$(basename "$f") is signed with another certificate: updates would not install over it"
+    done
+    for f in "$D"/*.apk; do   # the P2P engine of every CPU type the APK carries (the APK build only warns without it)
+      case "$f" in *-arm64.apk) abis=arm64-v8a;; *-armv7.apk) abis=armeabi-v7a;; *) abis="arm64-v8a armeabi-v7a";; esac
+      for a in $abis; do unzip -l "$f" "lib/$a/libsbengine.so" >/dev/null || die "$(basename "$f") has no lib/$a/libsbengine.so: tools/build-engine.sh android-$a"; done
     done
   fi
   if want windows; then rm -f "$D"/*_windows_*; OUT="$D" bash "$ROOT/packaging/windows/pack.sh" --clean; fi   # (setup, its .sha256, the portable zip)
@@ -97,6 +103,7 @@ mac)
   OUT="$D" bash "$ROOT/packaging/macos/pack.sh" --clean
   for f in "${MAC_FILES[@]}"; do [ -f "$D/$f" ] || die "missing $f"; done
   g rev-parse HEAD > "$D/COMMIT.macos"
+  { echo "# commit $(g rev-parse HEAD)"; (cd "$D" && shasum -a 256 "${MAC_FILES[@]}"); } > "$D/MANIFEST.macos.sha256"
   echo "built the Mac's $V from $(cut -c1-7 "$D/COMMIT.macos"): copy ${MAC_FILES[0]}, its .sha256 and COMMIT.macos to dist/$V where the release is published"
   ;;
 publish)
