@@ -1,6 +1,7 @@
 {
 "DTS sound": "DTS sesi",
-"Auto finds out what this TV plays. Convert if you are not sure. Off leaves it to the TV": "Otomatik, bu TV'nin neyi oynattığını bulur. Emin değilseniz Dönüştür. Kapalı, işi TV'ye bırakır",
+"Auto converts DTS when this TV can’t play it. Convert always does. Off leaves DTS to the TV (TrueHD is still converted)": "Otomatik, bu TV oynatamadığında DTS'yi dönüştürür. Dönüştür her zaman dönüştürür. Kapalı, DTS'yi TV'ye bırakır (TrueHD yine dönüştürülür)",
 "Convert": "Dönüştür",
-"Default audio language, DTS, interface sounds": "Varsayılan ses dili, DTS, arayüz sesleri"
+"Default audio language, DTS, interface sounds": "Varsayılan ses dili, DTS, arayüz sesleri",
+"Playing the sound as it is: it may be silent on this TV": "Ses olduğu gibi oynatılıyor: bu TV'de sessiz olabilir"
 }

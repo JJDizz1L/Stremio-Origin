@@ -1,6 +1,7 @@
 {
 "DTS sound": "Звук DTS",
-"Auto finds out what this TV plays. Convert if you are not sure. Off leaves it to the TV": "Авто определяет, что воспроизводит этот ТВ. Конвертировать, если не уверены. Выкл. оставляет всё телевизору",
+"Auto converts DTS when this TV can’t play it. Convert always does. Off leaves DTS to the TV (TrueHD is still converted)": "Авто конвертирует DTS, если этот ТВ не может его воспроизвести. Конвертировать — всегда. Выкл. оставляет DTS телевизору (TrueHD всё равно конвертируется)",
 "Convert": "Конвертировать",
-"Default audio language, DTS, interface sounds": "Язык аудио по умолчанию, DTS, звуки интерфейса"
+"Default audio language, DTS, interface sounds": "Язык аудио по умолчанию, DTS, звуки интерфейса",
+"Playing the sound as it is: it may be silent on this TV": "Звук воспроизводится как есть: на этом ТВ его может не быть"
 }

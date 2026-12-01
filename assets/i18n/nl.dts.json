@@ -1,6 +1,7 @@
 {
 "DTS sound": "DTS-geluid",
-"Auto finds out what this TV plays. Convert if you are not sure. Off leaves it to the TV": "Auto zoekt uit wat deze tv afspeelt. Omzetten als je het niet zeker weet. Uit laat het aan de tv over",
+"Auto converts DTS when this TV can’t play it. Convert always does. Off leaves DTS to the TV (TrueHD is still converted)": "Auto zet DTS om als deze tv het niet afspeelt. Omzetten doet het altijd. Uit laat DTS aan de tv over (TrueHD wordt nog steeds omgezet)",
 "Convert": "Omzetten",
-"Default audio language, DTS, interface sounds": "Standaard audiotaal, DTS, interfacegeluiden"
+"Default audio language, DTS, interface sounds": "Standaard audiotaal, DTS, interfacegeluiden",
+"Playing the sound as it is: it may be silent on this TV": "Geluid wordt afgespeeld zoals het is: op deze tv mogelijk zonder geluid"
 }

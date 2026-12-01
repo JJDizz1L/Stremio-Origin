@@ -1,6 +1,7 @@
 {
 "DTS sound": "Dźwięk DTS",
-"Auto finds out what this TV plays. Convert if you are not sure. Off leaves it to the TV": "Auto sprawdza, co odtwarza ten telewizor. Konwertuj, jeśli nie masz pewności. Wył. zostawia to telewizorowi",
+"Auto converts DTS when this TV can’t play it. Convert always does. Off leaves DTS to the TV (TrueHD is still converted)": "Auto konwertuje DTS, gdy ten telewizor nie może go odtworzyć. Konwertuj robi to zawsze. Wył. zostawia DTS telewizorowi (TrueHD jest nadal konwertowany)",
 "Convert": "Konwertuj",
-"Default audio language, DTS, interface sounds": "Domyślny język audio, DTS, dźwięki interfejsu"
+"Default audio language, DTS, interface sounds": "Domyślny język audio, DTS, dźwięki interfejsu",
+"Playing the sound as it is: it may be silent on this TV": "Dźwięk odtwarzany bez zmian: na tym telewizorze może go nie być słychać"
 }

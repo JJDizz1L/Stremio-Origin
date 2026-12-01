@@ -477,7 +477,6 @@ static struct {
   char langPri[4], langFb[4];
   int didResume;
   struct {
-    double playAt;
     int warned;
     /* While converting, convOrd is the index among the original file's audio tracks. */
     int conv, convOrd, hevc, outCh;
@@ -488,6 +487,11 @@ static struct {
     VidTrack original[AUDIO_MAX]; /* platform inventory when Matroska metadata is unavailable */
     int dv, copyA, dvTried, dvSeen;
     double dvAt;
+    int fellBack; /* the sound couldn't be converted: the original stream plays the TV's own way, no conversion again */
+    int prevPick; /* the file track the TV was playing before one picked in Audio was converted, plus one */
+    int pickAlt; /* after a fallback: a track the TV plays is to be chosen once its tracks are known */
+    double pickAltAt;
+    int indexed, played; /* the converted stream: in HLS segments (not one stream); its picture seen running */
   } dts;
   int audioFileListed, audioNativeCount, audioFilePick;
   int assPlain; /* styled subtitles were too slow here: plain for the rest of this film */
@@ -1800,8 +1804,8 @@ static void set_audio(int i, int fileOrd) {
   P.curAud = i;
   P.audioFilePick = fileOrd + 1;
   P.autoAudDone = 1;
+  P.dts.pickAlt = 0; /* (a track picked: no other chosen after a fallback) */
   P.dts.warned = 0;
-  P.dts.playAt = 0;
   video_select_audio(i);
   if (P.dts.nativeOrd) {
     P.dts.nativeOrd = 0;
@@ -1955,7 +1959,8 @@ static void aud_label(const VidTrack *t, char *out, size_t cap) {
   aud_format(t->codec, t->channels, out, cap);
 }
 static void auto_audio(void) {
-  if (P.autoAudDone || P.dts.conv || P.dts.nativeOrd || strcmp(store_get("enableDefaultAudioTrack", "true"), "true"))
+  if (P.autoAudDone || P.dts.conv || P.dts.nativeOrd || P.dts.pickAlt || /* (after a fallback dts_tick chooses) */
+      strcmp(store_get("enableDefaultAudioTrack", "true"), "true"))
     return;
   if (!SB_WINDOWED && (video_audio_unsupported() || (mkv && (mkv_listed(mkv) || mkv_state(mkv) != MKV_FALLBACK))))
     return; /* dts_tick uses the file's tracks, including any the TV omits */
@@ -2012,7 +2017,7 @@ static void audio_open_conversion(void) {
                      (P.dts.copyA ? HC_COPYAUDIO : 0));
 }
 static int audio_convert(int ord, int copy, int dv, const char *why) {
-  if (ord < 0 || P.isTrailer || P.isHls || strncmp(P.url, "http", 4) || !hls_conv_available())
+  if (ord < 0 || P.dts.fellBack || P.isTrailer || P.isHls || strncmp(P.url, "http", 4) || !hls_conv_available())
     return 0;
   char vc[32] = "";
   int hevc = dv || (mkv_video_codec(mkv, vc, sizeof vc)
@@ -2029,6 +2034,7 @@ static int audio_convert(int ord, int copy, int dv, const char *why) {
   P.dts.dv = dv;
   P.dts.copyA = copy;
   P.dts.outCh = 0;
+  P.dts.indexed = P.dts.played = 0;
   P.dts.dvTried = 1;
   P.autoAudDone = 1;
   if (video_state() != VID_IDLE)
@@ -2099,15 +2105,95 @@ static void audio_restore_native(int ord, double at) {
 static void audio_unavailable(void) {
   toast(T("Audio track unavailable"), 4000, NULL);
 }
+/* The sound couldn't be converted (refused, the converter failed or took too long): the original stream the TV's own
+   way rather than no film. Its decoder may play the track after all; else dts_tick picks one of the file's tracks the
+   TV plays; else the picture runs without sound. Once per playback, and nothing is converted again in it. reload: the
+   original isn't playing (unloaded for the conversion, or not loaded yet) and is loaded at `at`; else it plays on */
+static void dts_fallback_native(int reload, double at, const char *why) {
+  if (P.dts.fellBack)
+    return; /* (once: nothing converts after a fallback, so nothing calls it again) */
+  hls_conv_stop(); /* (a converter's late answer is dropped with it) */
+  P.dts.conv = 0;
+  P.dts.dv = 0;
+  P.dts.copyA = 0;
+  P.dts.nativeOrd = 0;
+  P.dts.deferUntil = 0;
+  P.dts.fellBack = 1;
+  P.dts.pickAlt = 1;
+  P.dts.pickAltAt = now_();
+  P.dts.warned = 1; /* this toast says it: not the TV's refusal on top */
+  fprintf(stderr, "[dts] the original stream, the TV's own way (%s)%s\n", why, reload ? "" : ", as it plays");
+  toast(T("Playing the sound as it is: it may be silent on this TV"), 6000, NULL);
+  if (reload) {
+    P.autoAudDone = 0;
+    P.audioFilePick = P.dts.prevPick; /* a track picked in Audio failed: the one before it */
+    if (video_state() != VID_IDLE)
+      video_unload();
+    audio_reload_at(at);
+    pl_load(P.url);
+  }
+  P.dts.prevPick = 0;
+  refresh_tray(3);
+}
+/* after a fallback, when the file's tracks aren't read: the TV's own track that isn't DTS or TrueHD, in the wanted
+   language first; its idx, or -1 */
+static int audio_native_playable(const AudioTracks *a) {
+  const char *want[4];
+  int nw = want_order(want), pick = -1, score = -1;
+  for (int i = 0; i < a->nNative; i++) {
+    if (!a->native[i].codec[0] || aud_kind(a->native[i].codec))
+      continue; /* (a track without its codec named may be the DTS one) */
+    int rank = 0;
+    for (int k = 0; k < nw; k++)
+      if (lang_match(a->native[i].lang, want[k])) {
+        rank = 4 - k;
+        break;
+      }
+    if (rank > score) {
+      score = rank;
+      pick = a->native[i].idx;
+    }
+  }
+  return pick;
+}
+/* after a fallback: the file's track the TV plays (not DTS or TrueHD) in the wanted language first; -1 if none */
+static int audio_file_playable(const AudioTracks *a) {
+  const char *want[4];
+  int nw = want_order(want), pick = -1, score = -1;
+  for (int i = 0; i < a->nFile; i++) {
+    if (aud_kind(a->file[i].codec) || a->map[i] < 0)
+      continue;
+    int rank = a->file[i].def;
+    for (int k = 0; k < nw; k++)
+      if (lang_match(a->file[i].lang, want[k])) {
+        rank += 2 * (4 - k);
+        break;
+      }
+    if (rank > score) {
+      score = rank;
+      pick = i;
+    }
+  }
+  return pick;
+}
 static void audio_file_select(int ord) {
   AudioTracks a;
   audio_read(&a);
   if (ord < 0 || ord >= a.nFile || (P.dts.conv && ord == P.dts.convOrd))
     return;
   int kind = aud_kind(a.file[ord].codec), j = a.map[ord];
-  if (SB_HAS_DTS && !SB_WINDOWED && (aud_convert_needed(kind) || (j < 0 && dts_allowed(kind)))) {
-    if (!audio_convert(ord, 0, P.dts.dv || dv7_wanted(), "selected in Audio"))
-      fail(audio_error());
+  if (SB_HAS_DTS && !SB_WINDOWED && !P.dts.fellBack && (aud_convert_needed(kind) || (j < 0 && dts_allowed(kind)))) {
+    int prev = P.dts.prevPick; /* converting already: the track the TV played before it */
+    if (!P.dts.conv) { /* else the file's track the TV is playing now */
+      prev = 0;
+      for (int i = 0, sel = audio_native_current(); i < a.nFile; i++)
+        if (a.map[i] >= 0 && a.native[a.map[i]].idx == sel)
+          prev = i + 1;
+    }
+    if (audio_convert(ord, 0, P.dts.dv || dv7_wanted(), "selected in Audio"))
+      P.dts.prevPick = prev;
+    else
+      audio_unavailable(); /* not converted: what plays stays */
     return;
   }
   if (P.dts.conv) {
@@ -2178,6 +2264,12 @@ static void dts_conv_tick(void) {
   if (P.dts.conv == 1) {
     char url[256], why[160];
     HlsConvInfo ci;
+    /* the whole opening, a Dolby Vision retry included (convT0 is set once for it); P2P: the file's parts come slower
+     */
+    if (now_() - P.dts.convT0 > (P.isP2p ? 60 : 30)) {
+      dts_fallback_native(1, P.dts.convAt, "the converter took too long to open the file");
+      return;
+    }
     int st = hls_conv_poll(url, sizeof url, why, sizeof why, &ci);
     if (!st)
       return;
@@ -2189,14 +2281,14 @@ static void dts_conv_tick(void) {
         P.dts.dv = 0;
         audio_open_conversion();
       } else {
-        hls_conv_stop();
-        P.dts.conv = 0;
-        fail(audio_error());
+        dts_fallback_native(1, P.dts.convAt, why);
       }
       return;
     }
     P.dts.conv = 2;
     P.dts.outCh = ci.outCh;
+    P.dts.indexed = ci.indexed;
+    P.dts.played = 0;
     refresh_tray(3);
     P.dts.hevc = strstr(ci.vcodec, "hevc") != NULL;
     P.dts.convT0 = now_();
@@ -2211,7 +2303,9 @@ static void dts_conv_tick(void) {
       pl_load_timed(url, ci.dur);
     return;
   }
-  if (P.dts.conv == 2 && P.dts.hevc &&
+  if (P.dts.conv == 2 && video_state() == VID_PLAYING && video_live())
+    P.dts.played = 1;
+  if (P.dts.conv == 2 && P.dts.hevc && P.dts.indexed &&
       best_learned("hlsHevcOk") < 0) { /* HEVC in local HLS: plays here or not, learned once */
     if (video_state() == VID_PLAYING && video_live()) {
       if (!P.dts.okAt)
@@ -2242,7 +2336,8 @@ static void dts_conv_tick(void) {
       P.dts.dvAt = 0;
   }
 }
-static void dts_conv_failed(const char *why) {
+/* videoErr: the TV's player gave an error (not a timeout, not the sound refused) */
+static void dts_conv_failed(const char *why, int videoErr) {
   fprintf(stderr, "[dts] audio track %d did not play (%s)\n", P.dts.convOrd, why);
   double at = audio_position();
   if (P.dts.dv)
@@ -2261,11 +2356,24 @@ static void dts_conv_failed(const char *why) {
     audio_open_conversion();
     return;
   }
-  if (P.dts.hevc && !video_audio_unsupported())
+  /* HEVC from local HLS doesn't play here: learned only when the TV's player refused the HLS segments' video format
+     before any picture (webOS: 201, or a codec named). Any other error (a source that broke off, a file it couldn't
+     open, a timeout) says nothing about the TV */
+  if (P.dts.hevc && P.dts.indexed && !P.dts.played && videoErr && !video_audio_unsupported() &&
+      (tv_code(why, 201, 201) || strstr(why, "Codec") || strstr(why, "codec")))
     best_learn("hlsHevcOk", 0);
-  hls_conv_stop();
-  P.dts.conv = 0;
-  fail(audio_error());
+  dts_fallback_native(1, at, why);
+}
+/* the TV's own DTS track is surely the one playing, so what it does says what the TV decodes: Origin picked it itself
+   (what the TV first reports isn't reliable) and the file has no DTS or TrueHD track the TV leaves out of its list
+   (webOS reports a hidden one as its first track) */
+static int dts_native_sure(const AudioTracks *a, int j) {
+  if (j < 0 || P.curAud < 0 || P.curAud != a->native[j].idx || !mkv || !mkv_listed(mkv) || !a->nFile)
+    return 0; /* (and the file's own track list read: without it a hidden track can't be ruled out) */
+  for (int i = 0; i < a->nFile; i++)
+    if (a->map[i] < 0 && aud_kind(a->file[i].codec))
+      return 0;
+  return 1;
 }
 static void dts_tick(void) {
   if (P.failed || P.isTrailer)
@@ -2301,19 +2409,37 @@ static void dts_tick(void) {
       }
   }
   int kind = ord >= 0 ? aud_kind(a.file[ord].codec) : j >= 0 ? aud_kind(a.native[j].codec) : 0;
+  /* after a fallback, once the TV lists its tracks (15 s at most; the picture doesn't wait for it) */
+  if (P.dts.pickAlt && (a.nNative || now_() - P.dts.pickAltAt > 15)) {
+    P.dts.pickAlt = 0;
+    if (kind || j < 0) { /* the sound that couldn't be converted, or a track the TV doesn't list: one it plays */
+      int alt = a.nFile ? audio_file_playable(&a) : -1, idx = alt >= 0 ? a.native[a.map[alt]].idx : -1;
+      if (alt < 0) /* (none of the file's matched surely: the TV's own list, by its codecs) */
+        idx = audio_native_playable(&a);
+      if (idx >= 0) {
+        fprintf(stderr, "[dts] after the fallback: track %d, which the TV plays\n", alt >= 0 ? alt : idx);
+        set_audio(idx, alt);
+        refresh_tray(3);
+        return;
+      }
+      P.autoAudDone = 1; /* none: the TV's own choice stays (not switched below to the track that failed) */
+      P.audioFilePick = 0;
+      refresh_tray(3);
+      return;
+    }
+  }
   int hidden = ord >= 0 && j < 0 && (a.nNative || video_live() || unsup);
   int rejected = !P.dts.nativeOrd && unsup && (hidden || (j >= 0 && audio_native_current() == a.native[j].idx));
-  if (SB_HAS_DTS && dts_allowed(kind) && (aud_convert_needed(kind) || hidden || rejected)) {
-    if (kind == 1 && !best_dts_mode() && rejected)
-      best_learn("dts", 0);
+  if (SB_HAS_DTS && !P.dts.fellBack && dts_allowed(kind) && (aud_convert_needed(kind) || hidden || rejected)) {
+    if (kind == 1 && !best_dts_mode() && rejected && dts_native_sure(&a, j))
+      best_learn("dts", 0); /* (only the TV's own DTS track, surely the one playing, refused) */
     if (ord < 0 && !a.nFile) {
       ord = j; /* the platform supplied the complete list for this container */
       P.dts.nOriginal = a.nNative;
       memcpy(P.dts.original, a.native, a.nNative * sizeof a.native[0]);
     }
-    if (audio_convert(ord, 0, dv7_wanted(), rejected ? "native audio refused" : "selected track needs conversion"))
-      return;
-    fail(audio_error());
+    if (!audio_convert(ord, 0, dv7_wanted(), rejected ? "native audio refused" : "selected track needs conversion"))
+      dts_fallback_native(0, 0, "conversion refused"); /* (nothing was unloaded: the original plays on) */
     return;
   }
   if (ord >= 0 && (kind != 1 || j >= 0) && !P.dts.nativeOrd && dv7_convert(&a, ord, "read from the file"))
@@ -2328,22 +2454,20 @@ static void dts_tick(void) {
     P.audioFilePick = ord + 1;
     refresh_tray(3);
   }
-  if (P.dts.nativeOrd && now_() >= P.dts.nativeUntil) {
+  if (P.dts.nativeOrd && now_() >= P.dts.nativeUntil) { /* the track never came: the film plays on with the TV's */
     P.dts.nativeOrd = 0;
-    fail(T("Audio track unavailable"));
+    P.autoAudDone = 1;
+    audio_unavailable();
+    video_play();
+    refresh_tray(3);
     return;
   }
-  if (unsup && (kind != 1 || dts_allowed(kind)) && !P.dts.warned) {
+  if (unsup && (kind != 1 || dts_allowed(kind)) && !P.dts.warned && !P.dts.fellBack) {
     P.dts.warned = 1;
     toast(audio_error(), 6000, NULL);
   }
-  if (kind != 1 || unsup || hidden || best_dts_mode() || best_learned("dts") >= 0 || video_state() != VID_PLAYING) {
-    P.dts.playAt = 0;
-  } else if (!P.dts.playAt) {
-    P.dts.playAt = now_();
-  } else if (now_() - P.dts.playAt >= 3) {
-    best_learn("dts", 1);
-  }
+  /* (no "yes" is learned from a DTS track playing: the TV doesn't confirm that the track asked for is the one it plays,
+     so 3 s of another one could pass for it. A refusal can't come from a track it plays: that "no" stays) */
 }
 
 /* ---- skips: intro / recap / credits. Sources, best first, merged per segment: the file's own chapters (a reader
@@ -5217,7 +5341,7 @@ static void dts_defer_tick(void) {
     int kind = aud_kind(a.file[ord].codec);
     if (aud_convert_needed(kind)) {
       if (!audio_convert(ord, 0, dv7_wanted(), "before loading the file"))
-        fail(audio_error());
+        dts_fallback_native(1, P.startAt, "conversion refused before loading the file");
       return;
     }
     if (kind != 1 && dv7_convert(&a, ord, "before loading the file"))
@@ -6498,21 +6622,21 @@ void player_tick(float dt) {
       player_chapters(P.url, pc, n);
     }
   }
+  if (P.dts.conv == 2 && video_live())
+    P.dts.played = 1; /* (each frame: a picture that ran, however briefly, says the TV plays it) */
   if (P.dts.conv == 2 && !P.failed &&
       (vs == VID_ERROR || video_audio_unsupported() || (!video_live() && now_() - P.dts.convT0 > 25))) {
     dts_conv_failed(vs == VID_ERROR             ? video_error()
                     : video_audio_unsupported() ? "audio refused"
-                                                : "no picture after 25 s");
+                                                : "no picture after 25 s",
+                    vs == VID_ERROR);
     return;
   }
   if (P.dts.deferUntil)
     dts_defer_tick();
   vs = video_state();
-  if (vs == VID_ERROR && P.dts.nativeOrd) {
-    P.dts.nativeOrd = 0;
-    fail(T("Audio track unavailable"));
-    return;
-  }
+  if (vs == VID_ERROR && P.dts.nativeOrd)
+    P.dts.nativeOrd = 0; /* the original stream failed: its error is handled as any stream's, below */
   if (vs == VID_ERROR && !P.failed && P.started && P.isP2p && !P.p2pRetried &&
       p2p_moved_recently()) { /* the P2P stream's storage moved (a USB drive pulled out): the same stream once more,
                                  same moment */

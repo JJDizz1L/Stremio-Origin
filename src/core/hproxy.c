@@ -745,10 +745,17 @@ static void conv_serve(int fd, unsigned id, const char *path, int head) {
     c->stop = 1;
   pthread_mutex_unlock(&mu);
   pthread_mutex_lock(&c->runMu);
-  c->stop = c->dead;
-  pthread_mutex_lock(&mu);
-  c->running = seg;
+  pthread_mutex_lock(&mu); /* (with hls_conv_stop's: a stop after this is seen by the run, one before it ends here) */
+  int ended = c->dead;
+  c->stop = ended;
+  if (!ended)
+    c->running = seg;
   pthread_mutex_unlock(&mu);
+  if (ended) { /* the conversion was stopped (the film went back to the original stream): no run */
+    pthread_mutex_unlock(&c->runMu);
+    conv_unref(c);
+    return;
+  }
   {
     sbd_stats st;
     char err[160] = "";
