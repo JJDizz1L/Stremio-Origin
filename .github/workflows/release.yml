@@ -256,11 +256,38 @@ jobs:
         with:
           name: windows-${{ inputs.version }}${{ needs.check.outputs.suffix }}
           path: dist/${{ inputs.version }}
-      - name: Defender signatures
+      - name: Defender on, without exclusions, up to date
         shell: pwsh
-        run: |
+        run: |   # (GitHub's Windows images switch Defender off; an on-demand scan needs its service and no exclusions)
+          $ErrorActionPreference = 'Continue'
+          $p = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows Defender'
+          if (Test-Path $p) { Get-ItemProperty $p | Format-List; Remove-Item $p -Recurse -Force }
+          Get-Service WinDefend | Format-List Name, Status, StartType
+          if ((Get-Service WinDefend).Status -ne 'Running') { sc.exe config WinDefend start= auto; Start-Service WinDefend }
+          $m = Get-MpPreference
+          "exclusions: paths [$($m.ExclusionPath -join ', ')] extensions [$($m.ExclusionExtension -join ', ')] processes [$($m.ExclusionProcess -join ', ')]"
+          $ErrorActionPreference = 'Stop'   # (from here every setting must take)
+          foreach ($x in $m.ExclusionPath) { Remove-MpPreference -ExclusionPath $x }
+          foreach ($x in $m.ExclusionExtension) { Remove-MpPreference -ExclusionExtension $x }
+          foreach ($x in $m.ExclusionProcess) { Remove-MpPreference -ExclusionProcess $x }
+          # archives scanned (the portable zip); real-time protection off, so the test file below is not removed before
+          # the on-demand scan sees it (scans run without it)
+          Set-MpPreference -DisableArchiveScanning $false -DisableRealtimeMonitoring $true
           & "$env:ProgramFiles\Windows Defender\MpCmdRun.exe" -SignatureUpdate
-          Get-MpComputerStatus | Select-Object AMProductVersion, AntivirusSignatureVersion, AntivirusSignatureLastUpdated | Format-List
+          if ($LASTEXITCODE -ne 0) { throw "signature update failed ($LASTEXITCODE)" }
+          $m = Get-MpPreference; $s = Get-MpComputerStatus
+          $s | Format-List AMServiceEnabled, AntivirusEnabled, AMProductVersion, AntivirusSignatureVersion, AntivirusSignatureLastUpdated
+          if ($m.ExclusionPath -or $m.ExclusionExtension -or $m.ExclusionProcess) { throw "exclusions remain" }
+          if ($m.DisableArchiveScanning) { throw "archive scanning is still off" }
+          if (-not ($s.AMServiceEnabled -and $s.AntivirusEnabled)) { throw "Defender's antivirus is not enabled" }
+      - name: Defender flags the EICAR test file (so a clean result below means something)
+        shell: bash
+        run: |   # (the standard antivirus test string, kept reversed so no checkout of this file is flagged)
+          d="$RUNNER_TEMP/eicar"; mkdir -p "$d"
+          s='*H+H$!ELIF-TSET-SURIVITNA-DRADNATS-RACIE$}7)CC7)^P(45XZP\4[PA@%P!O5X'; e=''
+          for ((i = ${#s} - 1; i >= 0; i--)); do e+="${s:i:1}"; done; printf '%s' "$e" > "$d/eicar.com"
+          rc=0; bash tools/windows/test/avscan.sh "$d/eicar.com" || rc=$?
+          [ "$rc" = 1 ] || { echo "::error::Defender did not flag the EICAR test file (avscan $rc): a scan here would prove nothing"; exit 1; }
       - id: s
         name: Scan
         shell: bash
