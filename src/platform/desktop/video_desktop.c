@@ -23,6 +23,9 @@ int video_init(const char *appId) {
     dur = atof(getenv("SB_VID_DUR"));
   return 1;
 }
+void video_buffer_ahead(int secs) { /* (this player buffers on its own) */
+  (void)secs;
+}
 void video_load(const char *u) {
   snprintf(url, sizeof url, "%s", u);
   st = VID_LOADING;

@@ -382,6 +382,7 @@ static void reset_state(void) {
   lastCrop[0] = 0;
   show(0);
 }
+static int bufAhead; /* video_buffer_ahead: seconds, 0 the standard cache */
 static void start_load(const char *u, double at) {
   reset_state();
   S.active = 1;
@@ -399,8 +400,11 @@ static void start_load(const char *u, double at) {
     return;
   }
   pending = 0;
-  char o[120];
+  char o[200];
   snprintf(o, sizeof o, "start=%.3f", at > 0 ? at : 0.0);
+  if (bufAhead > 0) /* Buffer ahead (#44): this file only, so a trailer after it reads the standard 150 MiB */
+    snprintf(o + strlen(o), sizeof o - strlen(o), ",cache-secs=%d,demuxer-readahead-secs=%d,demuxer-max-bytes=%s",
+             bufAhead, bufAhead, bufAhead > 300 ? "2GiB" : "1GiB");
   apply_fold_down();
   {
     pthread_t th;
@@ -426,6 +430,9 @@ static void start_load(const char *u, double at) {
   const char *a[] = { "loadfile", lu, "replace", "-1", o, NULL };
   S.pendingStarts++;
   cmd(R_LOAD, a);
+}
+void video_buffer_ahead(int secs) {
+  bufAhead = secs > 0 ? (secs > 600 ? 600 : secs) : 0;
 }
 void video_load(const char *u) {
   pauseWanted = 0;

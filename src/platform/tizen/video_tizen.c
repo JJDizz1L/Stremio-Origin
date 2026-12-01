@@ -271,6 +271,9 @@ static void load_at(const char *u, int startMs) {
   wantPause = 0;
   open_url(curUrl, startMs);
 }
+void video_buffer_ahead(int secs) { /* (this player buffers on its own) */
+  (void)secs;
+}
 void video_load(const char *u) { load_at(u, 0); }
 int video_load_at(const char *u, double s) {
   if (!u)

@@ -16,7 +16,11 @@ void gfx_touch_layout(float density); /* phones: layout units become dp (0: the 
 void gfx_film_layout(
     float designW); /* phones, a film: a canvas that wide (0: the 16:9 design, widened to the surface) */
 float gfx_touch_dp(void); /* the density in use, 0 when the canvas is the 16:9 design */
+void gfx_set_ui_zoom(float z); /* a desktop's Interface size: 1 as designed, 0.7 = everything 70 % as large */
 #else
+static inline void gfx_set_ui_zoom(float z) {
+  (void)z;
+}
 static inline void gfx_touch_layout(float density) {
   (void)density;
 }

@@ -505,6 +505,19 @@ static struct {
   Nudge nudge;
   double nameAt;
 } P;
+/* the film's loads read ahead as Settings > Playback > Buffer ahead says (a desktop's player; #44); a trailer the
+   standard way */
+static void pl_buffer(void) {
+  video_buffer_ahead(P.isTrailer ? 0 : atoi(store_get("bufferAhead", "0")));
+}
+static void pl_load(const char *u) {
+  pl_buffer();
+  video_load(u);
+}
+static void pl_load_timed(const char *u, double d) {
+  pl_buffer();
+  video_load_timed(u, d);
+}
 /* a phone's gestures that outlive a touch event: what waits, is held or still shows (the touch code is with TP, near
    the end of the file; P starts over per film, this is dropped by player_touch_cancel()) */
 static struct {
@@ -2079,7 +2092,7 @@ static void audio_restore_native(int ord, double at) {
   P.dts.nativeOrd = ord + 1;
   P.dts.nativeUntil = now_() + 20;
   audio_reload_at(at);
-  video_load(P.url);
+  pl_load(P.url);
   video_pause(); /* wait for the chosen track before resuming the original container */
   refresh_tray(3);
 }
@@ -2193,9 +2206,9 @@ static void dts_conv_tick(void) {
     P.dts.dvSeen = 0;
     P.dts.dvAt = 0;
     if (ci.indexed)
-      video_load(url);
+      pl_load(url);
     else
-      video_load_timed(url, ci.dur);
+      pl_load_timed(url, ci.dur);
     return;
   }
   if (P.dts.conv == 2 && P.dts.hevc &&
@@ -5210,7 +5223,7 @@ static void dts_defer_tick(void) {
     if (kind != 1 && dv7_convert(&a, ord, "before loading the file"))
       return;
   }
-  video_load(P.url);
+  pl_load(P.url);
 }
 static void start_video(void) {
   P.started = 1;
@@ -5220,7 +5233,7 @@ static void start_video(void) {
   if (dts_defer_wanted() || dv7_defer_wanted())
     P.dts.deferUntil = now_() + 4;
   else
-    video_load(P.url);
+    pl_load(P.url);
   build_btns();
   apply_aspect();
   P.res = res_of(P.sname);
@@ -6508,14 +6521,14 @@ void player_tick(float dt) {
     P.didResume = 0;
     P.live = 0;
     fprintf(stderr, "[player] stream error after the P2P stream storage moved: again at %.0f s\n", P.startAt);
-    video_load(P.url);
+    pl_load(P.url);
     vs = video_state();
   }
   if (vs == VID_ERROR && !P.failed && P.started) {
     if (P.alt[0] && !P.altTried) {
       P.altTried = 1;
       fprintf(stderr, "[player] error, the fallback URL\n");
-      video_load(P.alt);
+      pl_load(P.alt);
     } else {
       if (!P.errAt)
         P.errAt = now_();

@@ -10,6 +10,8 @@ typedef struct {
 } VidTrack; /* codec: as the platform names it ("dts", "ac3", "eac3"...), "" unknown */
 int video_init(const char *appId);
 void video_load(const char *url); /* starts loading and playing */
+/* how far the next loads read ahead, in seconds (0: the player's standard); only a desktop's player takes it (#44) */
+void video_buffer_ahead(int secs);
 int video_load_at(const char *url,
                   double sec); /* the same, asking to begin at sec; 0: this platform cannot ask (it begins at 0) */
 double video_reported_time(void); /* the position the player last reported for this load, -1 before its first report */

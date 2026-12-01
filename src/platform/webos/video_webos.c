@@ -891,6 +891,9 @@ static void start_load(void) {
     pthread_mutex_unlock(&mu);
   }
 }
+void video_buffer_ahead(int secs) { /* (this player buffers on its own) */
+  (void)secs;
+}
 void video_load(const char *u) {
   pauseWanted = 0;
   resume.on = 0;

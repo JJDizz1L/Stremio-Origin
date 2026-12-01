@@ -728,6 +728,9 @@ int main(int argc, char **argv) {
   SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 0);
   migrate_run(plat_data_dir()); /* the first run of a new app id imports the old one's data; else one stat */
   store_init(plat_data_dir()); /* before the window: the drawing size is a setting */
+#if SB_WINDOWED
+  gfx_set_ui_zoom(atoi(store_get("uiScale", "100")) / 100.0f); /* Interface size, before the first layout */
+#endif
   int memMb = plat_mem_total_mb();
   int w, h;
   Uint32 flags;

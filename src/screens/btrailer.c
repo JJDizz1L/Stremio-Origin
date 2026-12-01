@@ -74,6 +74,7 @@ static void h_load(const char *url, const char *mime, const char *titleId, void 
   B.checkAt = 0;
   B.loadT = app_now();
   B.skipTo = bgt_clip() ? 0 : bgt_trailer_skip();
+  video_buffer_ahead(0); /* a trailer reads ahead the standard way, whatever the last film did (#44) */
   if (bgt_clip() || B.skipTo > 0) {
     double at = bgt_clip() ? bgt_clip_start() : B.skipTo;
     if (video_load_at(url, at))

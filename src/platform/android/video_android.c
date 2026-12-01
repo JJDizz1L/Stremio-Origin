@@ -97,6 +97,9 @@ static void load_at(const char *url, double startSec) {
     call_v(mPause, "pause"); /* the Java load is asynchronous; preserve a pause that arrived during it */
   fprintf(stderr, "[video] load %.200s%s\n", url, startSec > 0 ? " (timed)" : "");
 }
+void video_buffer_ahead(int secs) { /* (this player buffers on its own) */
+  (void)secs;
+}
 void video_load(const char *url) {
   pauseWanted = 0;
   timedBase[0] = 0;

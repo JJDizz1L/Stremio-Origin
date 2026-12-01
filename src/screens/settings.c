@@ -96,6 +96,14 @@ typedef struct {
   int out;
 } Cat;
 static const Opt OO[] = { { "true", "On" }, { "false", "Off" } };
+/* a desktop (#44): how far the player reads ahead, and the interface's size */
+static const Opt BUFA[] = { { "0", "Standard" }, { "300", "Up to 5 minutes" }, { "600", "Up to 10 minutes" } };
+static const Opt UISC[] = { { "100", "100%" }, { "90", "90%" }, { "80", "80%" }, { "70", "70%" } };
+#if SB_WINDOWED
+#define NLOOK 5
+#else
+#define NLOOK 4
+#endif
 static const Opt SVOL[] = { { "10", "10%" }, { "20", "20%" }, { "30", "30%" }, { "40", "40%" }, { "50", "50%" },
                             { "60", "60%" }, { "70", "70%" }, { "80", "80%" }, { "90", "90%" }, { "100", "100%" } };
 static const Opt COMMON_LANGUAGES[] = { { "", "Off" },         { "eng", "English" },    { "ara", "Arabic" },
@@ -218,7 +226,7 @@ static const Opt ACCENT_OPTS[] = { { "logo", "From the logo" },
 #define NCAT 11
 #define MAXROWS 48
 static Setting recsS[12 + RECS_MAX_LANGS];
-static Setting playBase[9], playS[9], subsS[9], audS[7], lookS[4], langS[2], keyS[5], addonS[40], acctS[1], supS[7],
+static Setting playBase[10], playS[10], subsS[9], audS[7], lookS[5], langS[2], keyS[5], addonS[40], acctS[1], supS[7],
     profS[4];
 static Opt subProviderOpts[ADDONS_MAX + 1];
 static char subProviderKeys[ADDONS_MAX][SUBS_PROVIDER_KEY_SIZE], subProviderNames[ADDONS_MAX][96];
@@ -659,6 +667,10 @@ static void play_layout(void) {
     playS[n++] = playBase[i];
     if (i == 1)
       playS[n++] = playBase[8]; /* skip intro by itself: beside the next episode's */
+#if SB_WINDOWED
+    if (i == 2)
+      playS[n++] = playBase[9]; /* buffer ahead: a desktop's player (the TVs' players keep their own) */
+#endif
   }
   if (on)
     playS[n++] = playBase[6];
@@ -709,6 +721,8 @@ static void build(void) {
         "true");
   set_s(&playBase[8], "autoSkipIntro", "Skip intros by themselves",
         "Intro and recap: the button fills up and skips. Off, press it to skip", OO, 2, "false");
+  set_s(&playBase[9], "bufferAhead", "Buffer ahead",
+        "How much of the film is loaded ahead. Longer uses up to 1 or 2 GB of memory", BUFA, 3, "0");
   set_s(&playBase[2], "aspectMode", "Picture size", "Original, fill the screen or zoom", ASPECT, 3, "fit");
   set_s(&playBase[3], "bgTrailer", "Background trailers", "A trailer plays in the focused card after a few seconds", OO,
         2, "true");
@@ -748,6 +762,7 @@ static void build(void) {
   set_s(&audS[naud++], "uiSoundVol", "Interface sound level",
         SB_PRECISE_POINTER_NAV ? "Relative to system volume" : "Of the TV\xe2\x80\x99s volume", SVOL, 10, "30");
   set_s(&lookS[0], "accent", "Accent colour", "Dynamic: the colours of the title you open", ACCENT_OPTS, 20, "logo");
+  set_s(&lookS[4], "uiScale", "Interface size", "Smaller fits more on the screen", UISC, 4, "100");
   set_s(&lookS[1], "catalogueTab", "Catalogue tab",
         "Collections and your addons\xe2\x80\x99 catalogues in their own tab", OO, 2, "true");
   set_s(&lookS[2], "animeTab", "Anime tab", "Anime in its own tab. Uses Anime Kitsu on this device.", OO, 2, "false");
@@ -810,7 +825,7 @@ static void build(void) {
     { "Watch", "Subtitles", "set_subs", "Language, size, colour, opacity, background", "subs", subsS, 9, 0 },
     { "Watch", "Audio", "set_aud", "Default audio language, DTS, interface sounds", NULL, audS, naud, 0 },
     { "Watch", "For You", "g_spark", "Recommendations on Home, region, languages", NULL, recsS, nr, 0 },
-    { "Screens", "Appearance", "set_look", "Accent colour, Catalogue tab, Anime tab", "look", lookS, 4, 0 },
+    { "Screens", "Appearance", "set_look", "Accent colour, Catalogue tab, Anime tab", "look", lookS, NLOOK, 0 },
     { "Screens", "Language", "set_lang", "The language of the app", NULL, langS, nl, 0 },
     { "Account and system", "Account", "set_acct", "Stremio or Nuvio, and your profiles", NULL, profS, nprof, 0 },
     { "Account and system", "Addons", "set_addon", "", NULL, addonS, na, 0 },
@@ -1029,6 +1044,13 @@ int settings_apply_pref(const char *k, const char *v) {
   }
   store_set(k, v);
   S.dirty = 1;
+#if SB_WINDOWED
+  if (!strcmp(k, "uiScale")) {
+    gfx_set_ui_zoom(atoi(v) / 100.0f); /* the canvas again, as a window resize does */
+    img_set_draw_scale(gfx_scale());
+    form_safe_refresh();
+  }
+#endif
   if (!strcmp(k, "catalogueTab"))
     catalogue_tab_changed();
   if (!strcmp(k, "animeTab"))
@@ -1151,6 +1173,13 @@ static void set_val(Setting *o, const char *v, int dir) {
   } /* an addon on/off here: rows, metadata and streams follow */
   if (!strcmp(o->k, "bingeWatch"))
     store_set("enableNextVideo", v);
+#if SB_WINDOWED
+  if (!strcmp(o->k, "uiScale")) {
+    gfx_set_ui_zoom(atoi(v) / 100.0f);
+    img_set_draw_scale(gfx_scale());
+    form_safe_refresh();
+  }
+#endif
   if (!strcmp(o->k, "accent"))
     accent_apply();
   /* only the row changes: a value slides in from the side pressed */

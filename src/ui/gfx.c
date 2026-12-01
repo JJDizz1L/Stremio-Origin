@@ -233,6 +233,18 @@ void gfx_film_layout(float designW) {
 float gfx_touch_dp(void) {
   return touchDp;
 }
+/* Settings > Appearance > Interface size on a desktop (#44): below 1 the canvas grows by 1/z over the window's own, so
+   everything is drawn that much smaller with more room around it; the TV's and the phone's layouts never use it */
+static float uiZoom = 1;
+void gfx_set_ui_zoom(float z) {
+  if (!(z >= 0.5f && z <= 1))
+    z = 1;
+  if (z == uiZoom)
+    return;
+  uiZoom = z;
+  if (lastW > 0)
+    gfx_resize(lastW, lastH);
+}
 #endif
 void gfx_resize(int w, int h) {
   if (w <= 0 || h <= 0)
@@ -253,8 +265,8 @@ void gfx_resize(int w, int h) {
     gfx_layout_h = h * k;
   } else {
     SbLayout layout = layout_for_surface(w, h);
-    gfx_layout_w = layout.w;
-    gfx_layout_h = layout.h;
+    gfx_layout_w = layout.w / uiZoom;
+    gfx_layout_h = layout.h / uiZoom;
   }
 #else
   if (h > 0 && (long)w * 9 > (long)h * 16)
