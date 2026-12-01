@@ -293,6 +293,8 @@
 "%s hits from the last two years": "Sucessos dos últimos dois anos · %s",
 "%s series from the last two years": "Séries dos últimos dois anos · %s",
 "%s films from the 2010s": "Filmes dos anos 2010 · %s",
+"Skip intros by themselves": "Pular aberturas sozinho",
+"Intro and recap: the button fills up and skips. Off, press it to skip": "Abertura e resumo: o botão enche e pula. Desligado, pressione para pular",
 "%s series from the 2010s": "Séries dos anos 2010 · %s",
 "%s action films": "Filmes de ação · %s",
 "%s action and adventure series": "Séries de ação e aventura · %s",

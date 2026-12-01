@@ -293,6 +293,8 @@
 "%s hits from the last two years": "أبرز أفلام العامين الماضيين · %s",
 "%s series from the last two years": "مسلسلات العامين الماضيين · %s",
 "%s films from the 2010s": "أفلام من العقد 2010–2019 · %s",
+"Skip intros by themselves": "تخطي المقدمات تلقائيًا",
+"Intro and recap: the button fills up and skips. Off, press it to skip": "المقدمة والملخص: يمتلئ الزر ثم يتخطى. عند الإيقاف، اضغطه للتخطي",
 "%s series from the 2010s": "مسلسلات من العقد 2010–2019 · %s",
 "%s action films": "أفلام الحركة · %s",
 "%s action and adventure series": "مسلسلات الحركة والمغامرات · %s",

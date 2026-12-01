@@ -293,6 +293,8 @@
 "%s hits from the last two years": "Hity ostatnich dwóch lat · %s",
 "%s series from the last two years": "Seriale z ostatnich dwóch lat · %s",
 "%s films from the 2010s": "Filmy z lat 2010–2019 · %s",
+"Skip intros by themselves": "Pomijaj czołówki samodzielnie",
+"Intro and recap: the button fills up and skips. Off, press it to skip": "Czołówka i streszczenie: przycisk się wypełnia i pomija. Wyłączone: naciśnij, aby pominąć",
 "%s series from the 2010s": "Seriale z lat 2010–2019 · %s",
 "%s action films": "Filmy akcji · %s",
 "%s action and adventure series": "Seriale akcji i przygodowe · %s",

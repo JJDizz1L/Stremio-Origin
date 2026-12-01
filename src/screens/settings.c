@@ -2,6 +2,7 @@
    the end), the focused category's settings on a see-through panel beside them; one accent highlight glides from
    row to row; switches flip with OK, choices drill in (the settings slide out to the left, the choices come in
    from the right); the accent blobs drift behind (app.c, shared with Search); a key-hint bar at the bottom. */
+#include "core/subsize.h"
 #include "screens/settings.h"
 #include <SDL2/SDL.h>
 #include <ctype.h>
@@ -180,8 +181,10 @@ static const Opt DTSM[] = {
   { "auto", "Auto" }, { "convert", "Convert" }, { "off", "Off" }
 }; /* DTS sound: found out by playing, always converted, or left to the TV */
 static const Opt ASPECT[] = { { "fit", "Original" }, { "fill", "Fill the screen" }, { "zoom", "Zoom" } };
-static const Opt SIZES[] = { { "0", "72%" },  { "1", "80%" },  { "2", "100%" }, { "3", "120%" },
-                             { "4", "140%" }, { "5", "160%" }, { "6", "180%" } };
+/* the subtitles' size, smallest first; the values are core/subsize.h's ids (0..6 the first sizes, 7.. 10 % steps) */
+static const Opt SIZES[] = { { "0", "72%" },   { "1", "80%" },   { "7", "90%" },   { "2", "100%" }, { "8", "110%" },
+                             { "3", "120%" },  { "9", "130%" },  { "4", "140%" },  { "10", "150%" }, { "5", "160%" },
+                             { "11", "170%" }, { "6", "180%" },  { "12", "190%" }, { "13", "200%" } };
 static const Opt COLORS[] = { { "#ffffff", "White" },       { "#d0d0d0", "Silver" }, { "#a0a0a0", "Grey" },
                               { "#f0e2a8", "Soft yellow" }, { "#ffe600", "Yellow" }, { "#00e5ff", "Cyan" } };
 static const Opt SUBOP[] = { { "100", "100%" }, { "90", "90%" }, { "80", "80%" },
@@ -215,7 +218,7 @@ static const Opt ACCENT_OPTS[] = { { "logo", "From the logo" },
 #define NCAT 11
 #define MAXROWS 48
 static Setting recsS[12 + RECS_MAX_LANGS];
-static Setting playBase[8], playS[8], subsS[9], audS[7], lookS[4], langS[2], keyS[5], addonS[40], acctS[1], supS[7],
+static Setting playBase[9], playS[9], subsS[9], audS[7], lookS[4], langS[2], keyS[5], addonS[40], acctS[1], supS[7],
     profS[4];
 static Opt subProviderOpts[ADDONS_MAX + 1];
 static char subProviderKeys[ADDONS_MAX][SUBS_PROVIDER_KEY_SIZE], subProviderNames[ADDONS_MAX][96];
@@ -652,8 +655,11 @@ static int iUsb = 5;
 static void play_layout(void) {
   int on = strcmp(store_get("bgTrailer", "true"), "false") != 0, n = 0;
   playS[n++] = playBase[4]; /* the best stream first */
-  for (int i = 0; i < 4; i++)
+  for (int i = 0; i < 4; i++) {
     playS[n++] = playBase[i];
+    if (i == 1)
+      playS[n++] = playBase[8]; /* skip intro by itself: beside the next episode's */
+  }
   if (on)
     playS[n++] = playBase[6];
   const TvCaps *tc = best_caps();
@@ -701,6 +707,8 @@ static void build(void) {
   set_s(&playBase[0], "seekStep", "Seek step", "How far Left / Right jumps in the player", SEEK, 5, "10");
   set_s(&playBase[1], "bingeWatch", "Auto-play next episode", "When an episode ends, the next one starts", OO, 2,
         "true");
+  set_s(&playBase[8], "autoSkipIntro", "Skip intros by themselves",
+        "Intro and recap: the button fills up and skips. Off, press it to skip", OO, 2, "false");
   set_s(&playBase[2], "aspectMode", "Picture size", "Original, fill the screen or zoom", ASPECT, 3, "fit");
   set_s(&playBase[3], "bgTrailer", "Background trailers", "A trailer plays in the focused card after a few seconds", OO,
         2, "true");
@@ -716,7 +724,8 @@ static void build(void) {
   subs_provider_opts();
   set_s(&subsS[2], "subsOpenSubtitles", "OpenSubtitles v3",
         "Include Origin's built-in subtitle results and sync references", OO, 2, "true");
-  set_s(&subsS[3], "subtitleSize", "Size", "Also in the player, under Subtitles", SIZES, 7, "2");
+  set_s(&subsS[3], "subtitleSize", "Size", "Also in the player, under Subtitles", SIZES,
+        sizeof SIZES / sizeof *SIZES, "2");
   set_s(&subsS[4], "subsColor", "Colour", "", COLORS, 6, "#ffffff");
   set_s(&subsS[5], "subsOpacity", "Opacity", "Lower lets the picture show through the words", SUBOP, 6, "100");
   set_s(&subsS[6], "subsOutlineColor", "Outline", "", OUTL, 2, "#000000");
@@ -1906,11 +1915,7 @@ static double subAt;
 static GfxLayer subLayer;
 static void preview_subs(float x, float y, float w, float h) {
   prev_frame(x, y, w, h, 0.25f);
-  int sz = atoi(store_get("subtitleSize", "2"));
-  static const int SZ[] = { 72, 80, 100, 120, 140, 160, 180 };
-  if (sz < 0 || sz > 6)
-    sz = 2;
-  int px = (int)(34 * SZ[sz] / 100.0f + 0.5f);
+  int px = (int)(34 * SUBSIZE_PCT[subsize_id(store_get("subtitleSize", "2"))] / 100.0f + 0.5f);
   uint32_t col = hexcol(store_get("subsColor", "#ffffff")), ol = hexcol(store_get("subsOutlineColor", "#000000"));
   float bo = (float)atof(store_get("subsBgStyle", "0"));
   int opc = atoi(store_get("subsOpacity", "100"));

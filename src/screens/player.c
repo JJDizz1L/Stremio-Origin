@@ -1,3 +1,4 @@
+#include "core/subsize.h"
 #include "screens/player.h"
 #include "screens/board.h"
 #include "core/app.h"
@@ -846,10 +847,9 @@ static const char *want_sub(void) {
   return store_get("subsLang", "eng");
 }
 static int size_idx(void) {
-  int i = atoi(store_get("subtitleSize", "2"));
-  return i < 0 || i > 6 ? 2 : i;
+  return subsize_id(store_get("subtitleSize", "2"));
 }
-static const int SUB_SIZES[] = { 72, 80, 100, 120, 140, 160, 180 };
+#define SUB_SIZES SUBSIZE_PCT
 /* (the same choices as Settings > Subtitles; silver, grey and soft yellow for dark rooms and OLED screens) */
 static const char *SUB_COLORS[] = { "#ffffff", "#d0d0d0", "#a0a0a0", "#f0e2a8", "#ffe600", "#00e5ff" },
                   *SUB_BGS[] = { "0", "1", ".6" };
@@ -3098,9 +3098,9 @@ static void check_prompt(void) {
     P.prompt.b[0].to = want == 1 ? P.intro.e : P.recap.e;
     P.prompt.b[0].main = 0;
     P.prompt.nbtn = 1;
-    /* the pill fills up and skips by itself when full (about 6 s, less when the part ends sooner); OK skips now, a
-     * pause stops it */
-    if (!paused()) {
+    /* with "Skip intros by themselves" on, the pill fills up and skips by itself when full (about 6 s, less when the
+     * part ends sooner); OK skips now, a pause stops it. Off (the default, #9): it skips only when pressed */
+    if (!paused() && !strcmp(store_get("autoSkipIntro", "false"), "true")) {
       double e = want == 1 ? P.intro.e : P.recap.e, dd = e - t - 1;
       P.prompt.autoN = 1;
       P.prompt.t0 = now_();
@@ -4515,7 +4515,7 @@ static void tray_back(void) {
 static void adjust(const char *k) {
   if (!strcmp(k, "size")) {
     char v[4];
-    snprintf(v, sizeof v, "%d", (size_idx() + 1) % 7);
+    snprintf(v, sizeof v, "%d", subsize_next(size_idx()));
     store_set("subtitleSize", v);
   } else if (!strcmp(k, "color")) {
     int ci = color_idx();
@@ -8326,7 +8326,8 @@ static void draw_tray(void) {
                  : !strcmp(it->u, "color") ? 2
                  : !strcmp(it->u, "bg")    ? 3
                                            : 0;
-        float va = TM.vkC == c && it->tool && !strcmp(TM.vkU, it->u) ? TM.vkA.v : 1, vy0 = dk ? -5 : 0;
+        /* (the value is raised over a swatch; the size, without dots now, sits centred) */
+        float va = TM.vkC == c && it->tool && !strcmp(TM.vkU, it->u) ? TM.vkA.v : 1, vy0 = dk >= 2 ? -5 : 0;
         float right = 6 + 232 - 18;
         if (dk >= 2) {
           swatch_draw(dk - 2, dk == 2 ? (color_idx() < 0 ? 0 : color_idx()) : bg_idx(), right - 13, yy + h / 2, 13);
@@ -8338,8 +8339,7 @@ static void draw_tray(void) {
           float vw = it->vw;
           text_draw(it->vl, right, yy + h / 2 - text_line_height(22) / 2.0f + vy0 + 6 * (1 - va), 22, 700,
                     col_alpha(ACC3, va), 0, 0, ALIGN_RIGHT);
-          if (dk == 1)
-            cycle_dots(dk, 7, size_idx(), right, yy + h / 2 + 14, 9, 2.5f, WHITE_A(64), ACC3, 1);
+          /* (the size has 14 steps: its percentage says it, no dots) */
           right -= vw + 10;
         }
         if (it->sw) {

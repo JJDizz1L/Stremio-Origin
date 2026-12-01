@@ -293,6 +293,8 @@
 "%s hits from the last two years": "Хиты последних двух лет · %s",
 "%s series from the last two years": "Сериалы последних двух лет · %s",
 "%s films from the 2010s": "Фильмы 2010-х · %s",
+"Skip intros by themselves": "Пропускать заставки самостоятельно",
+"Intro and recap: the button fills up and skips. Off, press it to skip": "Заставка и краткий пересказ: кнопка заполняется и пропускает. Выкл.: нажмите, чтобы пропустить",
 "%s series from the 2010s": "Сериалы 2010-х · %s",
 "%s action films": "Боевики · %s",
 "%s action and adventure series": "Сериалы в жанре экшен и приключения · %s",

@@ -293,6 +293,8 @@
 "%s hits from the last two years": "Son iki yılın hitleri · %s",
 "%s series from the last two years": "Son iki yılın dizileri · %s",
 "%s films from the 2010s": "2010’lar filmleri · %s",
+"Skip intros by themselves": "Girişleri kendiliğinden atla",
+"Intro and recap: the button fills up and skips. Off, press it to skip": "Giriş ve özet: düğme dolar ve atlar. Kapalıyken atlamak için basın",
 "%s series from the 2010s": "2010’lar dizileri · %s",
 "%s action films": "Aksiyon filmleri · %s",
 "%s action and adventure series": "Aksiyon ve macera dizileri · %s",

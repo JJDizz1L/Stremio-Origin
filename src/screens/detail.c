@@ -36,7 +36,7 @@
 #include "core/hit.h"
 
 #define EP_W 617.0f /* episode card 589 + gap */
-#define MAXBTN 7
+#define MAXBTN 8
 #define MAXSEASON 64
 #define MAXPPL 9
 #define PP_STEP 154.0f /* a face's column 140 + 14 */
@@ -456,7 +456,7 @@ static void play_best(void) {
 }
 
 /* ---- buttons: Play (best stream on), Trailer, Similar, Library, Reviews, the watched eye ---- */
-enum { B_PLAY, B_TRAILER, B_SIMILAR, B_LIB, B_EYE, B_REVIEWS };
+enum { B_PLAY, B_TRAILER, B_SIMILAR, B_LIB, B_EYE, B_REVIEWS, B_RESTART, NB_KIND };
 static void btn_label_now(int kind, char *out, size_t cap, const char **icon) {
   switch (kind) {
   case B_PLAY: {
@@ -477,6 +477,10 @@ static void btn_label_now(int kind, char *out, size_t cap, const char **icon) {
   case B_REVIEWS:
     *icon = "reviews";
     snprintf(out, cap, "%s", T("Reviews"));
+    break;
+  case B_RESTART:
+    *icon = "restart";
+    snprintf(out, cap, "%s", T("Watch from the beginning"));
     break;
   case B_LIB: {
     int on = lib_has(ID());
@@ -511,10 +515,27 @@ static const char *imdb_of(char *buf, size_t cap) {
     }
   return buf;
 }
+/* "Watch from the beginning" (#28): what Play would resume, when there is a place to resume from and the stream it was
+   playing is remembered (it plays that one from 0; without it the choice of stream would resume again) */
+static int restart_target(char *vid, size_t cap, Stream *st) {
+  const cJSON *ls = js_obj(lib_get(ID()), "state");
+  if (!ls || js_num(ls, "timeOffset", 0) <= 60000 || !play_target(vid, cap))
+    return 0;
+  if (is_series() && strcmp(js_str(ls, "video_id", ""), vid))
+    return 0;
+  return sb_resume_stream(ID(), vid, st);
+}
+static unsigned rsLib = ~0u;
+static int rsEp = -1; /* what the button was last worked out for (the library's version, the episode in view) */
 static void make_btns(void) {
-  char im[32];
+  char im[32], rv[80];
   int kinds[MAXBTN], n = 0;
+  Stream rst;
+  rsLib = lib_version();
+  rsEp = D.epIdx;
   kinds[n++] = B_PLAY; /* always: the best stream on, it plays it (held: all of them); off, it opens the list */
+  if (restart_target(rv, sizeof rv, &rst))
+    kinds[n++] = B_RESTART;
   if (trailer_available(D.meta, ID()))
     kinds[n++] = B_TRAILER;
   kinds[n++] = B_SIMILAR;
@@ -526,6 +547,7 @@ static void make_btns(void) {
   for (int i = 0; same && i < n; i++)
     same = D.btn[i].kind == kinds[i];
   if (!same) { /* the buttons change (a trailer or the reviews became known): laid out again in place */
+    int fk = D.btnIdx < D.nbtn ? D.btn[D.btnIdx].kind : -1, fi = -1;
     for (int i = 0; i < n; i++) {
       Btn *b = &D.btn[i];
       int keep = i < D.nbtn ? 1 : 0;
@@ -533,8 +555,12 @@ static void make_btns(void) {
       memset(b, 0, sizeof *b);
       b->kind = kinds[i];
       qt_set(&b->x, x);
+      if (kinds[i] == fk)
+        fi = i;
     }
     D.nbtn = n;
+    if (fi >= 0)
+      D.btnIdx = fi; /* the focus stays on the same button when one comes or goes before it */
   }
   if (D.btnIdx >= D.nbtn)
     D.btnIdx = D.nbtn - 1;
@@ -623,6 +649,13 @@ static void btn_act(int kind) {
       if (play_target(vid, sizeof vid))
         detail_open_streams(vid);
     }
+  } else if (kind == B_RESTART) {
+    char vid[80];
+    Stream st;
+    if (restart_target(vid, sizeof vid, &st))
+      app_play(&st, D.p.it.type, ID(), vid, 1); /* the remembered stream, from 0 */
+    else
+      make_btns(); /* (nothing to restart any more: the button goes) */
   } else if (kind == B_TRAILER)
     detail_trailer(D.p.it.type, ID(), mname());
   else if (kind == B_SIMILAR) {
@@ -884,9 +917,9 @@ static struct {
   int ok;
   unsigned ver, lv, lg, frame;
   long mn, mnNow;
-  char btnLbl[6][64];
-  const char *btnIcon[6];
-  float btnW[6];
+  char btnLbl[NB_KIND][64];
+  const char *btnIcon[NB_KIND];
+  float btnW[NB_KIND];
   int wNow; /* the buttons by kind */
   char cover[512], fb[512];
   const char *name, *desc;
@@ -913,7 +946,7 @@ static void dc_check(void) {
   DC.lv = lib_version();
   DC.lg = i18n_gen();
   DC.mn = DC.mnNow;
-  for (int k = 0; k < 6; k++) {
+  for (int k = 0; k < NB_KIND; k++) {
     btn_label_now(k, DC.btnLbl[k], sizeof DC.btnLbl[k], &DC.btnIcon[k]);
     DC.btnW[k] = text_width(DC.btnLbl[k], 26, 600, 0);
   }
@@ -1671,6 +1704,8 @@ static int key_in(int k) {
   return 1;
 }
 static void tick(float dt) {
+  if (D.meta && (rsLib != lib_version() || rsEp != D.epIdx))
+    make_btns(); /* a place to resume from came or went (back from playing, another episode): the restart button */
   nudge_tick(&D.nudge, dt);
   fpill_tick(&D.pill, dt);
   faces_tick();

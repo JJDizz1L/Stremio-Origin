@@ -293,6 +293,8 @@
 "%s hits from the last two years": "Succès des deux dernières années · %s",
 "%s series from the last two years": "Séries des deux dernières années · %s",
 "%s films from the 2010s": "Films des années 2010 · %s",
+"Skip intros by themselves": "Passer les génériques tout seul",
+"Intro and recap: the button fills up and skips. Off, press it to skip": "Générique et résumé : le bouton se remplit puis passe. Désactivé, appuyez dessus pour passer",
 "%s series from the 2010s": "Séries des années 2010 · %s",
 "%s action films": "Films d’action · %s",
 "%s action and adventure series": "Séries d’action et d’aventure · %s",
