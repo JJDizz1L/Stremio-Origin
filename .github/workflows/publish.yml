@@ -1,0 +1,59 @@
+# After the maintainer publishes a draft that release.yml made: the website's webOS listing and update files
+# (tools/webos-feed.sh), which the apps read before GitHub's release list. Releases published from a PC with
+# tools/release.sh publish push these files themselves, so this runs only for releases the workflow made.
+# Can be run again by hand for a version, from main only (Actions > Publish > Run workflow), e.g. when the push failed:
+# no other branch's code ever runs with the website's key.
+name: Publish
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "X.Y.Z of a published release"
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: site-feed
+  cancel-in-progress: false
+
+jobs:
+  feed:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event.release.author.login == 'github-actions[bot]' && !github.event.release.prerelease && !github.event.release.draft)
+    runs-on: ubuntu-24.04
+    env:
+      V: ${{ inputs.version || github.event.release.tag_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Only main's code or a release's
+        run: |   # (exact: the job condition compares refs ignoring case, so a branch "Main" would pass it)
+          case "$GITHUB_EVENT_NAME:$GITHUB_REF" in workflow_dispatch:refs/heads/main|release:refs/tags/v*) ;;
+            *) echo "::error::not run from main or a release tag ($GITHUB_REF)"; exit 1;; esac
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          repository: betterstremio/betterstremio.github.io
+          ssh-key: ${{ secrets.SITE_DEPLOY_KEY }}
+          path: site
+      - name: Website listings
+        run: |
+          V="${V#v}"; [[ "$V" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::no version X.Y.Z"; exit 1; }
+          rel="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/v$V")" || { echo "::error::no published release v$V"; exit 1; }
+          [ "$(jq -r '"\(.draft) \(.prerelease)"' <<<"$rel")" = "false false" ] || { echo "::error::v$V is a draft or a prerelease, not published"; exit 1; }
+          # never an older release over a newer one (a late retry)
+          cur="$(jq -r .version site/webos/api/apps/io.github.betterstremio.origin/manifest.json 2>/dev/null || echo 0.0.0)"
+          [ "$(printf '%s\n%s\n' "$cur" "$V" | sort -V | tail -1)" = "$V" ] || { echo "::error::the website lists $cur, newer than $V"; exit 1; }
+          jq -r .body <<<"$rel" > "$RUNNER_TEMP/notes.md"   # (the notes as published, with any edits made in the draft)
+          bash tools/webos-feed.sh "$V" "$RUNNER_TEMP/notes.md" site
+          cd site
+          git add webos updates
+          if git diff --cached --quiet; then echo "the website already lists $V"; exit 0; fi
+          git -c user.name="Better Stremio" -c user.email="better-stremio@users.noreply.github.com" commit -q -m "webOS listing + update files $V"
+          git push -q origin HEAD:main
+          echo "site: webOS listing and update files $V pushed" | tee -a "$GITHUB_STEP_SUMMARY"

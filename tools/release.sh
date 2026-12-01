@@ -7,6 +7,11 @@
 #   tools/release.sh mac X.Y.Z                 on a Mac, from the same commit: the macOS DMG into dist/X.Y.Z/ (copy
 #                                              it, its .sha256 and COMMIT.macos to the publishing machine's dist/X.Y.Z/;
 #                                              build leaves them there)
+#   tools/release.sh verify X.Y.Z              the release workflow's check before its draft: dist/X.Y.Z holds each
+#                                              platform's MANIFEST.<platform>.sha256 (the Mac's too, unless NO_MAC=1), each
+#                                              from this commit (or VERIFY_COMMIT), naming exactly that platform's files,
+#                                              every file matching it and its .sha256
+#   tools/release.sh list X.Y.Z                the release's file names, one a line (the Mac's unless NO_MAC=1)
 #   tools/release.sh publish X.Y.Z NOTES.md    where git and gh are signed in: the checks, main pushed, one GitHub release
 #                                              with every package as its own file
 # Each platform's updater picks its own file from the release (src/platform/<target>/target.h, SB_PKG_KIND).
@@ -22,7 +27,7 @@ SLUG="${REPO_SLUG:-betterstremio/origin}"
 AUTHOR="${RELEASE_AUTHOR:-Better Stremio <better-stremio@users.noreply.github.com>}"
 D="$ROOT/dist/$V"
 die() { echo "STOPPED: $*"; exit 1; }
-[[ "$V" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "usage: tools/release.sh build|mac|publish X.Y.Z [NOTES.md]"
+[[ "$V" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "usage: tools/release.sh build|mac|verify|list|publish X.Y.Z [NOTES.md]"
 g() {   # git for this checkout, also from WSL when the worktree's link is a Windows path
   if git -C "$ROOT" rev-parse >/dev/null 2>&1; then git -C "$ROOT" "$@"
   else git --git-dir="$(sed -n 's/^gitdir: //p' "$ROOT/.git" | sed -E 's#^([A-Za-z]):#/mnt/\L\1#')" --work-tree="$ROOT" "$@"; fi
@@ -106,6 +111,24 @@ mac)
   { echo "# commit $(g rev-parse HEAD)"; (cd "$D" && shasum -a 256 "${MAC_FILES[@]}"); } > "$D/MANIFEST.macos.sha256"
   echo "built the Mac's $V from $(cut -c1-7 "$D/COMMIT.macos"): copy ${MAC_FILES[0]}, its .sha256 and COMMIT.macos to dist/$V where the release is published"
   ;;
+verify)
+  c="${VERIFY_COMMIT:-$(g rev-parse HEAD)}"; PLATS=(webos android windows tizen); [ "${NO_MAC:-}" = 1 ] || PLATS+=(macos)
+  for p in "${PLATS[@]}"; do
+    case "$p" in webos) LIST=("${WEBOS_FILES[@]}");; android) LIST=("${ANDROID_FILES[@]}");; windows) LIST=("${WINDOWS_FILES[@]}");;
+      tizen) LIST=("${TIZEN_FILES[@]}");; macos) LIST=("${MAC_FILES[@]}");; esac
+    m="$D/MANIFEST.$p.sha256"; [ -f "$m" ] || die "no MANIFEST.$p.sha256 in dist/$V"
+    [ "$(sed -n 's/^# commit //p' "$m")" = "$c" ] || die "MANIFEST.$p.sha256 is from another commit"
+    ! grep -v '^#' "$m" | grep -qvE '^[0-9a-f]{64}  [^ /]+$' || die "MANIFEST.$p.sha256 has a line that is not <sha256>  <name>"
+    [ "$(grep -v '^#' "$m" | awk '{print $2}' | sort)" = "$(printf '%s\n' "${LIST[@]}" | sort)" ] ||
+      die "MANIFEST.$p.sha256 does not list exactly the $p files"
+    (cd "$D" && grep -v '^#' "$m" | sha256sum -c --strict --quiet -) || die "a $p file differs from MANIFEST.$p.sha256"
+    for f in "${LIST[@]}"; do case "$f" in *.sha256) [ "$(sha256sum "$D/${f%.sha256}" | cut -c1-64)" = "$(cut -c1-64 "$D/$f")" ] || die "${f%.sha256} does not match its .sha256";; esac; done
+  done
+  echo "verified $V: ${PLATS[*]} from $(cut -c1-7 <<<"$c")"
+  ;;
+list)
+  LIST=("${FILES[@]}"); [ "${NO_MAC:-}" = 1 ] || LIST+=("${MAC_FILES[@]}"); printf '%s\n' "${LIST[@]}"
+  ;;
 publish)
   NOTES="${3:-}"; [ -f "$NOTES" ] || die "no notes file"
   for f in "${FILES[@]}"; do [ -f "$D/$f" ] || die "missing dist/$V/$f: run build first"; done
@@ -149,5 +172,5 @@ publish)
     git -C "$SITE" -c credential.helper= -c credential.helper='!gh auth git-credential' push -q "https://github.com/${SITE_SLUG:-betterstremio/betterstremio.github.io}.git" HEAD:main && echo "site: webOS listing $V pushed"
   else echo "NOTE: no site clone at $SITE: run tools/webos-feed.sh $V $NOTES <site> and push it, or TVs fall back to GitHub's API"; fi
   ;;
-*) die "usage: tools/release.sh build|mac|publish X.Y.Z [NOTES.md]";;
+*) die "usage: tools/release.sh build|mac|verify|list|publish X.Y.Z [NOTES.md]";;
 esac

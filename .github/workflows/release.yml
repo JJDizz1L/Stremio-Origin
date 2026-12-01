@@ -1,8 +1,13 @@
-# The release packages, built on GitHub's runners: webOS, Android, Windows and Samsung with tools/release.sh build X.Y.Z
-# --only <platform>, the Mac's with tools/release.sh mac X.Y.Z, one runner each.
-# For now a dry run only: started by hand, with placeholder app keys, a throwaway Android signing key and no secrets, so
-# the packages it makes have no Nuvio sign-in, do not install over a released Android app, and are for comparing with a
-# local build, never for publishing. Releases are still published with tools/release.sh publish.
+# The release packages, built on GitHub's runners, one per platform: webOS, Android, Windows and Samsung with
+# tools/release.sh build X.Y.Z --only <platform>, the Mac's with tools/release.sh mac X.Y.Z. Started by hand
+# (Actions > Release > Run workflow).
+#   "Make a release" off (the default): a dry run. Placeholder Nuvio settings and a throwaway Android signing key, no
+#       secrets: the packages are for checking that everything builds, never for publishing.
+#   "Make a release" on, from main: the real thing. The keys come from the repository's secrets (KEYS_ENV,
+#       ANDROID_RELEASE_JKS_B64, ANDROID_RELEASE_PASS), passed to a job only then; the Windows files get Defender's scan, every file is checked against its runner's manifest, and the packages go
+#       into a DRAFT release vX.Y.Z with docs/releases/X.Y.Z.md as its notes. Nothing is public until the maintainer
+#       opens the draft and presses Publish; publish.yml then updates the website's webOS and update listings.
+# tools/release.sh build/publish on a PC still works as before.
 name: Release
 
 on:
@@ -11,11 +16,19 @@ on:
       version:
         description: "X.Y.Z (must be the VERSION file of the branch)"
         required: true
+      release:
+        description: "Make a release: real keys, and a draft release to publish (main only)"
+        type: boolean
+        default: false
       only:
-        description: "One platform only (to try a fix again), or all"
+        description: "One platform only (a dry run, to try a fix again), or all"
         type: choice
         default: all
         options: [all, webos, android, windows, tizen, macos]
+      no_mac:
+        description: "Release without the Mac's DMG (if the Mac build fails; Macs stay on the last release that had one)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -26,41 +39,87 @@ concurrency:
 
 env:
   V: ${{ inputs.version }}
+  RELEASE: ${{ inputs.release }}
   ENGINE_JOBS: 4
 
 jobs:
+  check:
+    runs-on: ubuntu-24.04
+    outputs:
+      sha: ${{ steps.c.outputs.sha }}
+      suffix: ${{ steps.c.outputs.suffix }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: c
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ONLY: ${{ inputs.only }}
+          NO_MAC: ${{ inputs.no_mac }}
+        run: |
+          stop() { echo "::error::$*"; exit 1; }
+          [[ "$V" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || stop "version must be X.Y.Z"
+          [ "$(cat VERSION)" = "$V" ] || stop "VERSION on $GITHUB_REF_NAME is $(cat VERSION), not $V"
+          sha="$(git rev-parse HEAD)"; echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          if [ "$RELEASE" != true ]; then echo "suffix=-dry-run" >> "$GITHUB_OUTPUT"; echo "dry run of $V at ${sha:0:7}"; exit 0; fi
+          echo "suffix=" >> "$GITHUB_OUTPUT"
+          [ "$GITHUB_REF" = refs/heads/main ] || stop "a release is made from main, not $GITHUB_REF"
+          [ "$ONLY" = all ] || stop "a release builds every platform (only: all)"
+          [ "$NO_MAC" = false ] || echo "::warning::no_mac: this release will have no macOS DMG"
+          [ -f "docs/releases/$V.md" ] || stop "no docs/releases/$V.md: the release notes"
+          ! git ls-remote --exit-code --tags origin "refs/tags/v$V" >/dev/null || stop "the tag v$V already exists"
+          ! gh release view "v$V" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || stop "a release v$V (or its draft) already exists"
+          grep -q "\"version\": \"$V\"" assets/whatsnew.json || echo "::warning::assets/whatsnew.json is not $V: no What's new card for this version"
+          # what release.sh publish checks: every commit since the last release by Better Stremio, none with an attribution line
+          prev="$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' HEAD 2>/dev/null || true)"
+          range="${prev:+$prev..}HEAD"; author="Better Stremio <better-stremio@users.noreply.github.com>"
+          git log "$range" --format='%an <%ae>%n%cn <%ce>' | grep -qvxF "$author" && stop "a commit since ${prev:-the start} is not by $author"
+          git log "$range" --format=%B | grep -qiE 'co-authored|claude' && stop "a commit message since ${prev:-the start} has an attribution line"
+          echo "release $V at ${sha:0:7}: $(git rev-list --count "$range") commits since ${prev:-the start}"
+
   webos:
+    needs: check
     if: inputs.only == 'all' || inputs.only == 'webos'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.check.outputs.sha }}
       - name: Tools
         run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends cmake ninja-build binutils
       - name: Zig, the webOS SDK, the official IPK
         run: bash tools/ci/setup.sh zig webos-sdk official
-      - name: Placeholder app keys (dry run)
-        run: printf 'NUVIO_SUPABASE_URL=https://dry-run.invalid\nNUVIO_SUPABASE_ANON_KEY=dry-run\n' > "$HOME/origin-build/keys.env"
+      - name: App keys
+        env:
+          KEYS_ENV: ${{ inputs.release && secrets.KEYS_ENV || '' }}
+        run: bash tools/ci/keys.sh
       - name: P2P engine
         run: ENGINE_OUT="$RUNNER_TEMP/engine/libsbengine.so" bash tools/build-engine.sh webos
       - name: IPK
         run: ENGINE="$RUNNER_TEMP/engine/libsbengine.so" BUILD_ROOT="$RUNNER_TEMP/obuild" bash tools/release.sh build "$V" --only webos
       - uses: actions/upload-artifact@v7
         with:
-          name: webos-${{ inputs.version }}-dry-run
+          name: webos-${{ inputs.version }}${{ needs.check.outputs.suffix }}
           path: dist/${{ inputs.version }}/
           if-no-files-found: error
 
   windows:
+    needs: check
     if: inputs.only == 'all' || inputs.only == 'windows'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.check.outputs.sha }}
       - name: Tools
         run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends mingw-w64 nsis p7zip-full cmake ninja-build unzip python3-pil
-      - name: Placeholder app keys (dry run)
-        run: mkdir -p "$HOME/origin-build" && printf 'NUVIO_SUPABASE_URL=https://dry-run.invalid\nNUVIO_SUPABASE_ANON_KEY=dry-run\n' > "$HOME/origin-build/keys.env"
+      - name: App keys
+        env:
+          KEYS_ENV: ${{ inputs.release && secrets.KEYS_ENV || '' }}
+        run: bash tools/ci/keys.sh
       - name: Libraries (SDL2, curl, ANGLE, libmpv, Vulkan loader)
         run: bash tools/windows/build-deps.sh
       - name: P2P engine
@@ -69,11 +128,12 @@ jobs:
         run: BUILD_ROOT="$RUNNER_TEMP/obuild" bash tools/release.sh build "$V" --only windows
       - uses: actions/upload-artifact@v7
         with:
-          name: windows-${{ inputs.version }}-dry-run
+          name: windows-${{ inputs.version }}${{ needs.check.outputs.suffix }}
           path: dist/${{ inputs.version }}/
           if-no-files-found: error
 
   android:
+    needs: check
     if: inputs.only == 'all' || inputs.only == 'android'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -82,6 +142,8 @@ jobs:
       ABIS: arm64-v8a armeabi-v7a
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.check.outputs.sha }}
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
@@ -94,17 +156,12 @@ jobs:
           echo "/usr/bin" >> "$GITHUB_PATH"   # (the system python3, which has Pillow)
       - name: NDK 27.2, build-tools 35 and 34, android-35
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;27.2.12479018" "build-tools;35.0.0" "build-tools;34.0.0" "platforms;android-35" > /dev/null
-      - name: Placeholder app keys and a throwaway signing key (dry run)
-        run: |
-          mkdir -p "$HOME/origin-build/keys"
-          printf 'NUVIO_SUPABASE_URL=https://dry-run.invalid\nNUVIO_SUPABASE_ANON_KEY=dry-run\n' > "$HOME/origin-build/keys.env"
-          head -c 24 /dev/urandom | base64 | tr -d '/+=' > "$HOME/origin-build/keys/android-release.pass"
-          keytool -genkeypair -keystore "$HOME/origin-build/keys/android-release.jks" -storetype PKCS12 -alias stremioorigin \
-            -keyalg RSA -keysize 2048 -validity 1 -storepass "$(cat "$HOME/origin-build/keys/android-release.pass")" \
-            -keypass "$(cat "$HOME/origin-build/keys/android-release.pass")" -dname "CN=Origin dry run" > /dev/null
-          sha="$(keytool -list -v -keystore "$HOME/origin-build/keys/android-release.jks" -storepass "$(cat "$HOME/origin-build/keys/android-release.pass")" \
-            -alias stremioorigin | sed -n 's/.*SHA256: //p' | tr -d ':' | tr 'A-F' 'a-f')"
-          echo "ANDROID_CERT_SHA256=$sha" >> "$GITHUB_ENV"
+      - name: App keys and the signing key
+        env:
+          KEYS_ENV: ${{ inputs.release && secrets.KEYS_ENV || '' }}
+          ANDROID_JKS_B64: ${{ inputs.release && secrets.ANDROID_RELEASE_JKS_B64 || '' }}
+          ANDROID_JKS_PASS: ${{ inputs.release && secrets.ANDROID_RELEASE_PASS || '' }}
+        run: bash tools/ci/keys.sh android
       - name: Libraries (SDL2, mbedTLS, curl)
         run: bash tools/android/build-deps.sh
       - name: P2P engines
@@ -123,16 +180,19 @@ jobs:
           done; exit 1
       - uses: actions/upload-artifact@v7
         with:
-          name: android-${{ inputs.version }}-dry-run
+          name: android-${{ inputs.version }}${{ needs.check.outputs.suffix }}
           path: dist/${{ inputs.version }}/
           if-no-files-found: error
 
   tizen:
+    needs: check
     if: inputs.only == 'all' || inputs.only == 'tizen'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.check.outputs.sha }}
       - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: "8.0.x"
@@ -140,29 +200,36 @@ jobs:
         run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends cmake ninja-build pkg-config unzip
       - name: Zig, the webOS SDK (its sysroot), SDL and zlib sources
         run: bash tools/ci/setup.sh zig webos-sdk tizen
-      - name: Placeholder app keys (dry run)
-        run: printf 'NUVIO_SUPABASE_URL=https://dry-run.invalid\nNUVIO_SUPABASE_ANON_KEY=dry-run\n' > "$HOME/origin-build/keys.env"
+      - name: App keys
+        env:
+          KEYS_ENV: ${{ inputs.release && secrets.KEYS_ENV || '' }}
+        run: bash tools/ci/keys.sh
       - name: TPK (with its P2P engine)
         run: BUILD_ROOT="$RUNNER_TEMP/obuild" bash tools/release.sh build "$V" --only tizen
       - uses: actions/upload-artifact@v7
         with:
-          name: tizen-${{ inputs.version }}-dry-run
+          name: tizen-${{ inputs.version }}${{ needs.check.outputs.suffix }}
           path: dist/${{ inputs.version }}/
           if-no-files-found: error
 
   macos:
-    if: inputs.only == 'all' || inputs.only == 'macos'
+    needs: check
+    if: (inputs.only == 'all' && !inputs.no_mac) || inputs.only == 'macos'
     runs-on: macos-15
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.check.outputs.sha }}
       - name: Tools
         run: |   # (Xcode 26: its libc++ has std::stop_token, which the engine uses; the image's default 16.4 keeps it experimental)
           sudo xcode-select -s /Applications/Xcode_26.3.app
           clang++ --version | head -1
           brew install ninja || true; command -v cmake ninja
-      - name: Placeholder app keys (dry run)
-        run: mkdir -p "$HOME/origin-build" && printf 'NUVIO_SUPABASE_URL=https://dry-run.invalid\nNUVIO_SUPABASE_ANON_KEY=dry-run\n' > "$HOME/origin-build/keys.env"
+      - name: App keys
+        env:
+          KEYS_ENV: ${{ inputs.release && secrets.KEYS_ENV || '' }}
+        run: bash tools/ci/keys.sh
       - name: Libraries (SDL2.framework, libmpv, OpenSSL 3.5)
         run: bash tools/macos/build-deps.sh
       - name: P2P engine
@@ -171,6 +238,84 @@ jobs:
         run: bash tools/release.sh mac "$V"
       - uses: actions/upload-artifact@v7
         with:
-          name: macos-${{ inputs.version }}-dry-run
+          name: macos-${{ inputs.version }}${{ needs.check.outputs.suffix }}
           path: dist/${{ inputs.version }}/
           if-no-files-found: error
+
+  scan:   # Defender's verdict on the unsigned Windows files (it once took a build for a trojan): nothing it flags goes out
+    needs: [check, windows]
+    runs-on: windows-latest
+    timeout-minutes: 30
+    outputs:
+      hashes: ${{ steps.s.outputs.hashes }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.check.outputs.sha }}
+      - uses: actions/download-artifact@v7
+        with:
+          name: windows-${{ inputs.version }}${{ needs.check.outputs.suffix }}
+          path: dist/${{ inputs.version }}
+      - name: Defender signatures
+        shell: pwsh
+        run: |
+          & "$env:ProgramFiles\Windows Defender\MpCmdRun.exe" -SignatureUpdate
+          Get-MpComputerStatus | Select-Object AMProductVersion, AntivirusSignatureVersion, AntivirusSignatureLastUpdated | Format-List
+      - id: s
+        name: Scan
+        shell: bash
+        run: |
+          f=("io.github.betterstremio.origin_${V}_windows_setup.exe" "io.github.betterstremio.origin_${V}_windows_portable.zip")
+          (cd "dist/$V" && bash ../../tools/windows/test/avscan.sh "${f[@]}")
+          # "<sha256>  <name>;..." from inside the folder (Git for Windows' sha256sum writes binary files as *name)
+          echo "hashes=$(cd "dist/$V" && sha256sum "${f[@]}" | sed 's/ \*/  /' | tr '\n' ';')" >> "$GITHUB_OUTPUT"
+
+  draft:
+    needs: [check, webos, android, windows, tizen, macos, scan]
+    if: >-
+      always() && inputs.release &&
+      needs.check.result == 'success' && needs.webos.result == 'success' && needs.android.result == 'success' &&
+      needs.windows.result == 'success' && needs.tizen.result == 'success' && needs.scan.result == 'success' &&
+      (needs.macos.result == 'success' || inputs.no_mac)
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.check.outputs.sha }}
+      - uses: actions/download-artifact@v7
+        with:
+          path: dist/${{ inputs.version }}
+          merge-multiple: true
+      - name: Check every file
+        env:
+          NO_MAC: ${{ inputs.no_mac && '1' || '' }}
+          HASHES: ${{ needs.scan.outputs.hashes }}
+        run: |
+          VERIFY_COMMIT="${{ needs.check.outputs.sha }}" bash tools/release.sh verify "$V"
+          [ "$(tr ';' '\n' <<<"$HASHES" | grep -c .)" = 2 ] || { echo "::error::the scan reported no hashes"; exit 1; }
+          (cd "dist/$V" && tr ';' '\n' <<<"$HASHES" | grep . | sha256sum -c -) || { echo "::error::the Windows files are not the ones Defender scanned"; exit 1; }
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NO_MAC: ${{ inputs.no_mac && '1' || '' }}
+        run: |
+          # exactly the release's files (release.sh list), nothing else from the runners
+          D="dist/$V"; list="$(bash tools/release.sh list "$V")"; mapfile -t names <<<"$list"; files=()
+          [ "${#names[@]}" -ge 11 ] || { echo "::error::release.sh list gave ${#names[@]} files"; exit 1; }
+          for n in "${names[@]}"; do [ -f "$D/$n" ] || { echo "::error::missing $n"; exit 1; }; files+=("$D/$n"); done
+          gh release create "v$V" --repo "$GITHUB_REPOSITORY" --draft --target "${{ needs.check.outputs.sha }}" \
+            --title "Origin $V" --notes-file "docs/releases/$V.md" "${files[@]}"
+          # every file on GitHub by GitHub's own digest, and nothing more (an API error stops here: set -e)
+          inv="$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate \
+                   --jq ".[] | select(.draft and .tag_name == \"v$V\") | .assets[] | .name + \" \" + .digest")"
+          [ "$(grep -c . <<<"$inv")" = "${#names[@]}" ] || { echo "::error::the draft has $(grep -c . <<<"$inv") files, expected ${#names[@]}"; exit 1; }
+          bad=0
+          for n in "${names[@]}"; do
+            want="sha256:$(sha256sum "$D/$n" | cut -c1-64)"
+            if grep -qxF "$n $want" <<<"$inv"; then echo "ok $n"; else echo "::error::$n is missing or differs on GitHub"; bad=1; fi
+          done
+          [ "$bad" = 0 ] || exit 1
+          echo "### Draft release v$V is ready" >> "$GITHUB_STEP_SUMMARY"
+          echo "Open it under Releases, read it through, and press **Publish release**. The website's listings follow by themselves (publish.yml)." >> "$GITHUB_STEP_SUMMARY"
