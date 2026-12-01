@@ -8,7 +8,7 @@ AB="${AB:-$HOME/abuild}"; NDK="${NDK:-$HOME/android-sdk/ndk/27.2.12479018}"; API
 ABIS="${ABIS:-arm64-v8a armeabi-v7a x86}"
 SRC="$AB/src"; mkdir -p "$SRC"
 fetch() { # url sha256 file
-  [ -f "$SRC/$3" ] || curl -fsSL -o "$SRC/$3" "$1"
+  [ -f "$SRC/$3" ] || curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o "$SRC/$3" "$1"
   if [ -z "$2" ]; then sha256sum "$SRC/$3"; return; fi
   echo "$2  $SRC/$3" | sha256sum -c - >/dev/null || { echo "checksum mismatch: $3"; sha256sum "$SRC/$3"; exit 1; }
 }

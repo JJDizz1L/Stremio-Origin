@@ -16,7 +16,7 @@ DL="$ORIGIN_BUILD/dl"; mkdir -p "$DL"
 die() { echo "STOPPED: $*" >&2; exit 1; }
 sha() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -c1-64; }
 fetch() {   # url sha256 file: $DL/file, downloaded once and always checked
-  if [ ! -f "$DL/$3" ]; then curl -fsSL --retry 3 -o "$DL/$3.part" "$1"; mv "$DL/$3.part" "$DL/$3"; fi
+  if [ ! -f "$DL/$3" ]; then curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o "$DL/$3.part" "$1"; mv "$DL/$3.part" "$DL/$3"; fi
   [ "$(sha "$DL/$3")" = "$2" ] || { rm -f "$DL/$3"; die "checksum mismatch: $3 ($1)"; }
 }
 case "$(uname -s)-$(uname -m)" in

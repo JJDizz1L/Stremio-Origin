@@ -11,6 +11,11 @@ on:
       version:
         description: "X.Y.Z (must be the VERSION file of the branch)"
         required: true
+      only:
+        description: "One platform only (to try a fix again), or all"
+        type: choice
+        default: all
+        options: [all, webos, android, windows, tizen, macos]
 
 permissions:
   contents: read
@@ -25,6 +30,7 @@ env:
 
 jobs:
   webos:
+    if: inputs.only == 'all' || inputs.only == 'webos'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -46,6 +52,7 @@ jobs:
           if-no-files-found: error
 
   windows:
+    if: inputs.only == 'all' || inputs.only == 'windows'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -67,6 +74,7 @@ jobs:
           if-no-files-found: error
 
   android:
+    if: inputs.only == 'all' || inputs.only == 'android'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
@@ -101,8 +109,18 @@ jobs:
         run: bash tools/android/build-deps.sh
       - name: P2P engines
         run: bash tools/build-engine.sh android-arm64-v8a && bash tools/build-engine.sh android-armeabi-v7a
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ hashFiles('packaging/android/**/*.gradle', 'packaging/android/gradle.properties') }}
       - name: APKs
-        run: BUILD_ROOT="$RUNNER_TEMP/obuild" bash tools/release.sh build "$V" --only android
+        run: |   # (tried three times: Maven Central sometimes answers GitHub's runners with 429 Too Many Requests)
+          for i in 1 2 3; do
+            BUILD_ROOT="$RUNNER_TEMP/obuild" bash tools/release.sh build "$V" --only android && exit 0
+            echo "::warning::APK build failed (try $i of 3)"; sleep $((i * 60))
+          done; exit 1
       - uses: actions/upload-artifact@v7
         with:
           name: android-${{ inputs.version }}-dry-run
@@ -110,6 +128,7 @@ jobs:
           if-no-files-found: error
 
   tizen:
+    if: inputs.only == 'all' || inputs.only == 'tizen'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -132,12 +151,16 @@ jobs:
           if-no-files-found: error
 
   macos:
+    if: inputs.only == 'all' || inputs.only == 'macos'
     runs-on: macos-15
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7
       - name: Tools
-        run: brew install ninja || true; command -v cmake ninja
+        run: |   # (Xcode 26: its libc++ has std::stop_token, which the engine uses; the image's default 16.4 keeps it experimental)
+          sudo xcode-select -s /Applications/Xcode_26.3.app
+          clang++ --version | head -1
+          brew install ninja || true; command -v cmake ninja
       - name: Placeholder app keys (dry run)
         run: mkdir -p "$HOME/origin-build" && printf 'NUVIO_SUPABASE_URL=https://dry-run.invalid\nNUVIO_SUPABASE_ANON_KEY=dry-run\n' > "$HOME/origin-build/keys.env"
       - name: Libraries (SDL2.framework, libmpv, OpenSSL 3.5)

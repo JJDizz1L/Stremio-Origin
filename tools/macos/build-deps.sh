@@ -11,7 +11,7 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/../paths.sh"
 SRC="$MB/src"; O="$MB"; mkdir -p "$SRC" "$O/Frameworks" "$O/include/mpv"
 fetch() { # url sha256 file
-  [ -f "$SRC/$3" ] || curl -fsSL -o "$SRC/$3" "$1"
+  [ -f "$SRC/$3" ] || curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o "$SRC/$3" "$1"
   echo "$2  $SRC/$3" | shasum -a 256 -c - >/dev/null || { echo "checksum mismatch: $3"; shasum -a 256 "$SRC/$3"; exit 1; }
 }
 SDL_V=2.32.10; MK_V=v0.7.3; MPV_V=v0.36.0; OSSL_V=3.5.9

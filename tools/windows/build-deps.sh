@@ -14,7 +14,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/../paths.sh"
 X=x86_64-w64-mingw32; CC="$X-gcc-posix"; CXX="$X-g++-posix"
 SRC="$WB/src"; O="$WB/deps"; mkdir -p "$SRC" "$O/include" "$O/lib" "$O/bin"
 fetch() { # url sha256 file
-  [ -f "$SRC/$3" ] || curl -fsSL -o "$SRC/$3" "$1"
+  [ -f "$SRC/$3" ] || curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o "$SRC/$3" "$1"
   echo "$2  $SRC/$3" | sha256sum -c - >/dev/null || { echo "checksum mismatch: $3"; sha256sum "$SRC/$3"; exit 1; }
 }
 SDL_V=2.30.9; ZLIB_V=1.3.1; MBED_V=3.6.2; CURL_V=8.11.0; ELECTRON_V=43.8.3

@@ -28,7 +28,7 @@ git -C "$SRC" apply --whitespace=nowarn "$ROOT/tools/engine/engine.patch"
 if [ "${1:-}" = windows ]; then git -C "$SRC" apply --whitespace=nowarn "$ROOT/tools/engine/windows.patch"; sed -i 's/^    elseif(WIN32)$/    elseif(WIN32 AND NUVIO_ENGINE_WINDOWS_OPENSSL)/' "$SRC/CMakeLists.txt"; grep -q "WIN32 AND NUVIO_ENGINE_WINDOWS_OPENSSL" "$SRC/CMakeLists.txt" || { echo "engine CMakeLists changed: the Windows OpenSSL branch was not found"; exit 1; }; fi
 DEPS="${ENGINE_DEPS:-$W/deps}"; mkdir -p "$DEPS"
 if [ ! -f "$DEPS/nuvio_boost-src/boost/version.hpp" ]; then
-  curl -fsSL -o "$DEPS/boost.tar.bz2" https://archives.boost.io/release/1.86.0/source/boost_1_86_0.tar.bz2
+  curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o "$DEPS/boost.tar.bz2" https://archives.boost.io/release/1.86.0/source/boost_1_86_0.tar.bz2
   echo "1bed88e40401b2cb7a1f76d4bab499e352fa4d0c5f31c0dbae64e24d34d7513b  $DEPS/boost.tar.bz2" | shasum -a 256 -c -
   rm -rf "$DEPS/nuvio_boost-src"; mkdir -p "$DEPS/nuvio_boost-src"; tar -xjf "$DEPS/boost.tar.bz2" -C "$DEPS/nuvio_boost-src" --strip-components 1; rm -f "$DEPS/boost.tar.bz2"
 fi

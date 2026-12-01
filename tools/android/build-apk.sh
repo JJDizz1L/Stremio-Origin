@@ -51,7 +51,7 @@ fi
 
 # ---- Gradle ----
 GV=8.9; GH="$AB/gradle-$GV"
-if [ ! -x "$GH/bin/gradle" ]; then curl -fsSL -o "$AB/gradle.zip" "https://services.gradle.org/distributions/gradle-$GV-bin.zip"
+if [ ! -x "$GH/bin/gradle" ]; then curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o "$AB/gradle.zip" "https://services.gradle.org/distributions/gradle-$GV-bin.zip"
   echo "d725d707bfabd4dfdc958c624003b3c80accc03f7037b5122c4b1d0ef15cecab  $AB/gradle.zip" | sha256sum -c - >/dev/null; (cd "$AB" && unzip -qo gradle.zip); fi
 echo "sdk.dir=$SDK" > "$G/local.properties"
 cd "$G"; rm -rf app/build/outputs/apk
