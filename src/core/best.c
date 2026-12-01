@@ -972,6 +972,7 @@ static struct {
 /* ---- what the TV can show and decode ---------------------------------------------------------------- */
 static TvCaps caps;
 static int capsKnown = -1, capsAsking;
+static int capsDtsBase; /* DTS as the TV's config says (or Android's decoders): what playback learned goes over it */
 typedef struct {
   void (*cb)(const TvCaps *, void *);
   void *ud;
@@ -1002,8 +1003,7 @@ const TvCaps *best_caps(void) {
       c.noac3 = !x;
     if ((p = strstr(ov, "eac3=")) && sscanf(p + 5, "%d", &x) == 1)
       c.noeac3 = !x;
-    if (best_learned("dts") >= 0)
-      c.dts = best_learned("dts");
+    capsDtsBase = c.dts;
     caps = c;
     capsKnown = 1;
     fprintf(stderr, "[best] device: %dp, HDR %d, Dolby Vision %d, AV1 %d, DTS %d, TrueHD %d, AC3 %d, EAC3 %d\n",
@@ -1020,10 +1020,14 @@ const TvCaps *best_caps(void) {
       caps.av1 = js_bool(n, "av1", 0);
       caps.truehd = js_bool(n, "truehd", 0);
       capsKnown = 1;
-      caps.dts = best_learned("dts") == 1 || (best_learned("dts") < 0 && js_bool(n, "dtsCfg", 0));
+      capsDtsBase = js_bool(n, "dtsCfg", 0);
     }
   } /* the old "dts" (a guess from the webOS release) no longer counts */ /* the old "dts" (a guess from the webOS
                                                                              release) no longer counts */
+  if (capsKnown > 0) { /* what playback learned, each time: a "no" that expires gives the TV's own answer back */
+    int l = best_learned("dts");
+    caps.dts = l >= 0 ? l : capsDtsBase;
+  }
   return capsKnown > 0 ? &caps : NULL;
 }
 /* the learned flags sit beside the asked ones in tvCaps2 ("dtsLearned", "hlsHevcOk", "dv81Hls"): kept when the caps are
@@ -1036,9 +1040,25 @@ int best_dts_mode(void) {
   const char *m = store_get("dtsMode", "auto");
   return !strcmp(m, "convert") ? 1 : !strcmp(m, "off") ? 2 : 0;
 }
+/* a "no" counts for 14 days from when it was learned (its "<key>At", seconds), then the TV is tried again (a firmware
+   update, or one bad stream taken for the TV's fault); one with no date (from 3.0.14 and before) no longer counts. A
+   "yes" is kept */
+#define LEARNED_NO_DAYS 14
+static void at_key(const char *what, char *out, size_t cap) {
+  snprintf(out, cap, "%sAt", learned_key(what));
+}
 int best_learned(const char *what) {
-  const cJSON *v = cJSON_GetObjectItemCaseSensitive(store_node("tvCaps2"), learned_key(what));
-  return cJSON_IsBool(v) ? cJSON_IsTrue(v) : -1;
+  const cJSON *n = store_node("tvCaps2"), *v = cJSON_GetObjectItemCaseSensitive(n, learned_key(what));
+  if (!cJSON_IsBool(v))
+    return -1;
+  if (cJSON_IsTrue(v)) /* (a DTS "yes" is no longer learned: one kept from 3.0.14 and before came from 3 s of a track
+                          the TV wasn't shown to play, and no longer counts) */
+    return strcmp(learned_key(what), "dtsLearned") ? 1 : -1;
+  char k[48];
+  at_key(what, k, sizeof k);
+  const cJSON *at = cJSON_GetObjectItemCaseSensitive(n, k);
+  double age = cJSON_IsNumber(at) ? (double)time(NULL) - at->valuedouble : -1e18;
+  return age > -86400 && age < LEARNED_NO_DAYS * 86400.0 ? 0 : -1; /* (a clock set back a day or more: tried again) */
 }
 void best_learn(const char *what, int yes) {
   if (best_learned(what) == !!yes)
@@ -1047,8 +1067,13 @@ void best_learn(const char *what, int yes) {
   cJSON *n = cJSON_IsObject(o) ? cJSON_Duplicate(o, 1) : cJSON_CreateObject();
   if (!n)
     return;
+  char k[48];
+  at_key(what, k, sizeof k);
   cJSON_DeleteItemFromObjectCaseSensitive(n, learned_key(what));
+  cJSON_DeleteItemFromObjectCaseSensitive(n, k);
   cJSON_AddBoolToObject(n, learned_key(what), yes != 0);
+  if (!yes)
+    cJSON_AddNumberToObject(n, k, (double)time(NULL));
   store_set_node("tvCaps2", n);
   if (!strcmp(what, "dts") && capsKnown > 0)
     caps.dts = yes != 0;
@@ -1176,8 +1201,7 @@ static void caps_landed(const TvCaps *c, int sure, int dtsCfg) {
   caps = *c;
   capsKnown = 1;
   capsAsking = 0;
-  if (best_learned("dts") >= 0)
-    caps.dts = best_learned("dts"); /* learned while the worker asked */
+  capsDtsBase = c->dts; /* (what playback learned goes over it in best_caps) */
   if (sure) { /* kept only when the TV answered: a guess serves this run only */
     cJSON *n = cJSON_CreateObject();
     cJSON_AddNumberToObject(n, "maxRes", c->maxRes);
@@ -1189,12 +1213,20 @@ static void caps_landed(const TvCaps *c, int sure, int dtsCfg) {
       cJSON_AddBoolToObject(n, "dtsCfg", dtsCfg);
     static const char *const KEEP[] = { "dtsLearned", "hlsHevcOk", "dv81Hls" }; /* what playback taught stays */
     for (int i = 0; i < 3; i++) {
-      int v = best_learned(KEEP[i]);
+      int v = best_learned(KEEP[i]); /* (an expired "no" is dropped) */
       if (v >= 0)
         cJSON_AddBoolToObject(n, KEEP[i], v);
+      if (v == 0) { /* with the day it was learned */
+        char k[48];
+        at_key(KEEP[i], k, sizeof k);
+        const cJSON *at = cJSON_GetObjectItemCaseSensitive(store_node("tvCaps2"), k);
+        if (cJSON_IsNumber(at))
+          cJSON_AddNumberToObject(n, k, at->valuedouble);
+      }
     }
     store_set_node("tvCaps2", n);
   }
+  best_caps(); /* what playback learned over the TV's answer, for the waiting ones too */
   int nw = nCapsWaits;
   CapsWait w[8];
   memcpy(w, capsWaits, sizeof w);
