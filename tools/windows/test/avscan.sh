@@ -6,7 +6,7 @@ MP="$(ls -d "/c/ProgramData/Microsoft/Windows Defender/Platform/"*/ 2>/dev/null 
 [ -f "$MP" ] || MP="/c/Program Files/Windows Defender/MpCmdRun.exe"
 rc=0
 for f in "$@"; do
-  out=$(MSYS_NO_PATHCONV=1 "$MP" -Scan -ScanType 3 -File "$(cygpath -w "$f")" -DisableRemediation 2>&1 | tr -d '\r')
+  out=$(MSYS_NO_PATHCONV=1 "$MP" -Scan -ScanType 3 -File "$(cygpath -wa "$f")" -DisableRemediation 2>&1 | tr -d '\r')
   if [ ! -f "$f" ]; then rc=2; echo "MISSING  $f"; elif echo "$out" | grep -q "found no threats"; then echo "clean    $f"; elif ! echo "$out" | grep -q "found [0-9]* threat"; then rc=2; echo "NO SCAN  $f: $(echo "$out" | tail -2 | tr "
 " " ")"; else rc=1; echo "FLAGGED  $f: $(echo "$out" | grep -iE "threat|name" | head -2 | tr '\n' ' ')"; fi
 done
