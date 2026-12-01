@@ -1,0 +1,66 @@
+# The release packages, built on GitHub's runners (tools/release.sh build X.Y.Z --only <platform> on each).
+# For now a dry run only: started by hand, with placeholder app keys and no secrets, so the packages it makes have no
+# Nuvio sign-in and are for comparing with a local build, never for publishing. Releases are still published with
+# tools/release.sh publish.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "X.Y.Z (must be the VERSION file of the branch)"
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  V: ${{ inputs.version }}
+  ENGINE_JOBS: 4
+
+jobs:
+  webos:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends cmake ninja-build binutils
+      - name: Zig, the webOS SDK, the official IPK
+        run: bash tools/ci/setup.sh zig webos-sdk official
+      - name: Placeholder app keys (dry run)
+        run: printf 'NUVIO_SUPABASE_URL=https://dry-run.invalid\nNUVIO_SUPABASE_ANON_KEY=dry-run\n' > "$HOME/origin-build/keys.env"
+      - name: P2P engine
+        run: ENGINE_OUT="$RUNNER_TEMP/engine/libsbengine.so" bash tools/build-engine.sh webos
+      - name: IPK
+        run: ENGINE="$RUNNER_TEMP/engine/libsbengine.so" BUILD_ROOT="$RUNNER_TEMP/obuild" bash tools/release.sh build "$V" --only webos
+      - uses: actions/upload-artifact@v4
+        with:
+          name: webos-${{ inputs.version }}-dry-run
+          path: dist/${{ inputs.version }}/
+          if-no-files-found: error
+
+  windows:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends mingw-w64 nsis p7zip-full cmake ninja-build unzip python3-pil
+      - name: Placeholder app keys (dry run)
+        run: mkdir -p "$HOME/origin-build" && printf 'NUVIO_SUPABASE_URL=https://dry-run.invalid\nNUVIO_SUPABASE_ANON_KEY=dry-run\n' > "$HOME/origin-build/keys.env"
+      - name: Libraries (SDL2, curl, ANGLE, libmpv, Vulkan loader)
+        run: bash tools/windows/build-deps.sh
+      - name: P2P engine
+        run: bash tools/build-engine.sh windows
+      - name: Setup and portable zip
+        run: BUILD_ROOT="$RUNNER_TEMP/obuild" bash tools/release.sh build "$V" --only windows
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-${{ inputs.version }}-dry-run
+          path: dist/${{ inputs.version }}/
+          if-no-files-found: error

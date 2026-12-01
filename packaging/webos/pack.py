@@ -39,6 +39,7 @@ try:
     # the P2P engine: ENGINE, else this checkout's own build (tools/build-engine.sh webos), else the official 1.0.0 one
     eng = os.environ.get('ENGINE') or f'{ROOT}/build/webos/libsbengine.so'
     if not os.path.exists(eng):
+        if os.environ.get('RELEASE') == '1': sys.exit('no P2P engine at %s: a release never ships the official 1.0.0 one (tools/build-engine.sh webos)' % eng)
         print('warning: packing the OFFICIAL 1.0.0 engine (libsbengine.so): build it with tools/build-engine.sh webos')
         eng = None
     engs = [os.path.join(dp, f) for dp, _, fs in os.walk(S + '/data') for f in fs if f == 'libsbengine.so']
@@ -94,5 +95,8 @@ try:
     on = [renamed(m.name).rstrip('/') for m in o.getmembers()]; nn = [m.name.rstrip('/') for m in n.getmembers()]
     missing = [x for x in on if x not in nn]
     if missing: print('missing from the official list:', missing[:8])
+    if eng:   # the engine in the package is the one built, byte for byte
+        m = [x for x in n.getmembers() if x.name.endswith('/libsbengine.so')]
+        if len(m) != 1 or n.extractfile(m[0]).read() != open(eng, 'rb').read(): sys.exit('the packed libsbengine.so is not ' + eng)
 finally:
     shutil.rmtree(S, ignore_errors=True)

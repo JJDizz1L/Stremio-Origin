@@ -1,6 +1,9 @@
 #!/bin/bash
 # A release in two halves:
 #   tools/release.sh build X.Y.Z               Linux or WSL: every package from empty folders, into dist/X.Y.Z/
+#   tools/release.sh build X.Y.Z --only P      one platform's packages (webos, android, windows or tizen), the others'
+#                                              files left as they are, and MANIFEST.P.sha256 (the commit, every file's
+#                                              sha256): what the release workflow builds on each runner
 #   tools/release.sh mac X.Y.Z                 on a Mac, from the same commit: the macOS DMG into dist/X.Y.Z/ (copy
 #                                              it, its .sha256 and COMMIT.macos to the publishing machine's dist/X.Y.Z/;
 #                                              build leaves them there)
@@ -31,28 +34,55 @@ FILES+=("${APPID}_${V}_android-phone-beta.apk")
 FILES+=("${APPID}_${V}_tizen-beta.tpk" "${APPID}_${V}_tizen-beta.tpk.sha256")
 # Macs (from 3.0.2, beta): made on a Mac (mac below), so build does not make or check them; publish needs them
 MAC_FILES=("${APPID}_${V}_macos-arm64.dmg" "${APPID}_${V}_macos-arm64.dmg.sha256")
+# the same files, per platform (build --only)
+WEBOS_FILES=("${FILES[@]:0:2}"); ANDROID_FILES=("${FILES[@]:2:3}" "${FILES[8]}"); WINDOWS_FILES=("${FILES[@]:5:3}"); TIZEN_FILES=("${FILES[@]:9:2}")
 
 case "$CMD" in
 build)
+  ONLY=""; if [ "${3:-}" = --only ]; then ONLY="${4:-}"; fi
+  case "$ONLY" in ""|webos|android|windows|tizen) ;; *) die "build X.Y.Z --only webos|android|windows|tizen";; esac
+  want() { [ -z "$ONLY" ] || [ "$ONLY" = "$1" ]; }
   [ -z "$(g status --porcelain)" ] || die "uncommitted changes"
   [ "$(cat "$ROOT/VERSION")" = "$V" ] || die "VERSION says $(cat "$ROOT/VERSION"): commit the new version first"
   grep -q '^NUVIO_SUPABASE_URL=.' "$KEYS" && grep -q '^NUVIO_SUPABASE_ANON_KEY=.' "$KEYS" || die "no Nuvio settings in $KEYS: the packages would have no Nuvio sign-in"
-  [ -f "$ORIGIN_BUILD/keys/android-release.jks" ] || die "no Android release key: a new one would break every update"
-  [ -d "$ORIGIN_BUILD/official/data" ] || die "no $ORIGIN_BUILD/official: the IPK takes its P2P and DTS libraries from it"
+  ! want android || [ -f "$ORIGIN_BUILD/keys/android-release.jks" ] || die "no Android release key: a new one would break every update"
+  if want webos; then
+    [ -d "$ORIGIN_BUILD/official/data" ] || die "no $ORIGIN_BUILD/official: the IPK takes its P2P and DTS libraries from it (tools/ci/setup.sh official)"
+    dts="$(find "$ORIGIN_BUILD/official/data" -name libsbdts.so | head -1)"
+    [ "$(sha256sum "$dts" | cut -c1-64)" = "$(cut -c1-64 "$ROOT/packaging/webos/libsbdts.sha256")" ] || die "$dts is not the DTS converter in packaging/webos/libsbdts.sha256"
+    WENG="${ENGINE:-$ROOT/build/webos/libsbengine.so}"
+    [ -f "$WENG" ] || die "no webOS P2P engine at $WENG: tools/build-engine.sh webos (or ENGINE=)"
+  fi
   grep -q "\"version\": \"$V\"" "$ROOT/assets/whatsnew.json" || echo "note: assets/whatsnew.json is not $V, so no What's new card shows for this version"
-  mkdir -p "$D"; find "$D" -mindepth 1 ! -name "${MAC_FILES[0]}*" ! -name COMMIT.macos -exec rm -rf {} +   # (the Mac's files stay)
-  OUT="$D" bash "$ROOT/packaging/webos/pack.sh" --clean
-  bash "$ROOT/tools/android/build-apk.sh" --clean
-  for k in android-arm64 android-armv7 android; do cp "$BUILD_ROOT/android/apk/${APPID}_${V}_$k.apk" "$D/"; done
-  cp "$D/${APPID}_${V}_android.apk" "$D/${APPID}_${V}_android-phone-beta.apk"
-  OUT="$D" bash "$ROOT/packaging/windows/pack.sh" --clean   # (setup, its .sha256, the portable zip)
-  OUT="$D" bash "$ROOT/packaging/tizen/pack.sh" --clean     # (the TPK and its .sha256; needs the .NET 8 SDK, docs/tizen.md)
-  want="$(tr -d '[:space:]' < "$ROOT/packaging/android/release-cert.sha256")"
-  for f in "$D"/*.apk; do
-    got="$("${ANDROID_HOME:-$HOME/android-sdk}/build-tools/35.0.0/apksigner" verify --print-certs "$f" | grep -m1 'SHA-256' | sed 's/.*: //')"
-    [ "$got" = "$want" ] || die "$(basename "$f") is signed with another certificate: updates would not install over it"
-  done
-  for f in "${FILES[@]}"; do [ -f "$D/$f" ] || die "missing $f"; done
+  mkdir -p "$D"
+  if [ -z "$ONLY" ]; then find "$D" -mindepth 1 ! -name "${MAC_FILES[0]}*" ! -name COMMIT.macos -exec rm -rf {} +   # (the Mac's files stay)
+  else rm -f "$D/COMMIT" "$D/MANIFEST.$ONLY.sha256"; fi
+  if want webos; then
+    rm -f "$D"/*_arm.ipk*
+    keep="$(mktemp)"; cp "$WENG" "$keep"   # (--clean empties the webOS build folder, which holds the engine when it is $ROOT/build)
+    RELEASE=1 ENGINE="$keep" OUT="$D" bash "$ROOT/packaging/webos/pack.sh" --clean; rm -f "$keep"
+  fi
+  if want android; then
+    rm -f "$D"/*.apk
+    bash "$ROOT/tools/android/build-apk.sh" --clean
+    for k in android-arm64 android-armv7 android; do cp "$BUILD_ROOT/android/apk/${APPID}_${V}_$k.apk" "$D/"; done
+    cp "$D/${APPID}_${V}_android.apk" "$D/${APPID}_${V}_android-phone-beta.apk"
+    cert="$(tr -d '[:space:]' < "$ROOT/packaging/android/release-cert.sha256")"
+    for f in "$D"/*.apk; do
+      got="$("${ANDROID_HOME:-$HOME/android-sdk}/build-tools/35.0.0/apksigner" verify --print-certs "$f" | grep -m1 'SHA-256' | sed 's/.*: //')"
+      [ "$got" = "$cert" ] || die "$(basename "$f") is signed with another certificate: updates would not install over it"
+    done
+  fi
+  if want windows; then rm -f "$D"/*_windows_*; OUT="$D" bash "$ROOT/packaging/windows/pack.sh" --clean; fi   # (setup, its .sha256, the portable zip)
+  if want tizen; then rm -f "$D"/*.tpk*; OUT="$D" bash "$ROOT/packaging/tizen/pack.sh" --clean; fi   # (the TPK and its .sha256; needs the .NET 8 SDK, docs/tizen.md)
+  case "$ONLY" in "") LIST=("${FILES[@]}");; webos) LIST=("${WEBOS_FILES[@]}");; android) LIST=("${ANDROID_FILES[@]}");;
+    windows) LIST=("${WINDOWS_FILES[@]}");; tizen) LIST=("${TIZEN_FILES[@]}");; esac
+  for f in "${LIST[@]}"; do [ -f "$D/$f" ] || die "missing $f"; done
+  for f in "${LIST[@]}"; do case "$f" in *.sha256) [ "$(sha256sum "$D/${f%.sha256}" | cut -c1-64)" = "$(cut -c1-64 "$D/$f")" ] || die "${f%.sha256} does not match its .sha256";; esac; done
+  if [ -n "$ONLY" ]; then   # (one platform: what the release workflow takes from each runner)
+    { echo "# commit $(g rev-parse HEAD)"; (cd "$D" && sha256sum "${LIST[@]}"); } > "$D/MANIFEST.$ONLY.sha256"
+    cat "$D/MANIFEST.$ONLY.sha256"; echo "built $ONLY $V"; exit 0
+  fi
   g rev-parse HEAD > "$D/COMMIT"
   ls -l "$D" | awk 'NR>1 {printf "  %-48s %6.1f MB\n", $NF, $5/1048576}'
   echo "built $V from $(cut -c1-7 "$D/COMMIT"): check them, add the Mac's (tools/release.sh mac $V), then tools/release.sh publish $V NOTES.md"
