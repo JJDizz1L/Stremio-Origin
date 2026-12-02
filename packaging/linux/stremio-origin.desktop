@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Stremio Origin
+Comment=A native desktop app for Stremio addons
+Exec=stremioorigin
+Icon=stremio-origin
+Categories=AudioVideo;Video;Player;
+StartupWMClass=stremioorigin

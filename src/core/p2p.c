@@ -184,6 +184,13 @@ static void lib_path(char *p, size_t cap) {
   char *base = SDL_GetBasePath();
   snprintf(p, cap, "%slibsbengine" SB_DL_SUFFIX, base ? base : "");
   SDL_free(base);
+  if (access(p, R_OK) == 0)
+    return;
+  /* installed: the engine lives in the library folder, not beside the binary */
+  snprintf(p, cap, "/usr/lib/stremio-origin/libsbengine" SB_DL_SUFFIX);
+  if (access(p, R_OK) == 0)
+    return;
+  snprintf(p, cap, "/usr/local/lib/stremio-origin/libsbengine" SB_DL_SUFFIX);
 }
 static int load(void) {
   if (E)
