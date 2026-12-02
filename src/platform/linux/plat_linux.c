@@ -55,7 +55,13 @@ void plat_pre_init(const char *appId) { (void)appId;
   const char *a = getenv("SB_ASSETS");
   if (a) snprintf(assetDir, sizeof assetDir, "%s", a);
   else if (access("/usr/share/stremio-origin/assets", R_OK) == 0) snprintf(assetDir, sizeof assetDir, "%s", "/usr/share/stremio-origin/assets");
-  else snprintf(assetDir, sizeof assetDir, "%s", "assets");
+  else if (access("assets", R_OK) == 0) snprintf(assetDir, sizeof assetDir, "%s", "assets");
+  else { /* launched from anywhere: beside the checkout (build/linux/stremioorigin -> ../../assets) */
+    char exe[1024] = "";
+    ssize_t n = readlink("/proc/self/exe", exe, sizeof exe - 1);
+    if (n > 0) { exe[n] = 0; char *sl = strrchr(exe, (int)'/'); if (sl) *sl = 0; snprintf(assetDir, sizeof assetDir, "%s/../../assets", exe); }
+    if (!assetDir[0] || access(assetDir, R_OK) != 0) snprintf(assetDir, sizeof assetDir, "%s", "assets");
+  }
   const char *xdg = getenv("XDG_DATA_HOME"); const char *h = getenv("HOME");
   if (xdg && xdg[0]) snprintf(dataDir, sizeof dataDir, "%s/StremioOrigin", xdg);
   else if (h) snprintf(dataDir, sizeof dataDir, "%s/.local/share/StremioOrigin", h);
