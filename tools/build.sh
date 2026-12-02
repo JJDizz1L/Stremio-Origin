@@ -1,5 +1,6 @@
 #!/bin/bash
 # The one compile script, for every package:
+#   tools/build.sh linux            Linux desktop (Arch / Omarchy): SDL2 + desktop GL + libmpv
 #   tools/build.sh desktop [--run]    Linux, WSL or a Mac: for development and tests
 #   tools/build.sh macos              macOS on Apple Silicon (the binary in Origin.app; packaging/macos/pack.sh)
 #   tools/build.sh webos              LG webOS
@@ -96,10 +97,10 @@ build_one() {   # one target, or one CPU type of Android
 }
 
 case "$TARGET" in
-  desktop|macos|webos|tizen|windows) ABI=""; build_one "$TARGET";;
+  desktop|macos|webos|tizen|windows|linux) ABI=""; build_one "$TARGET";;
   android) [ ${#ABIS[@]} -gt 0 ] || ABIS=(arm64-v8a armeabi-v7a x86); for ABI in "${ABIS[@]}"; do build_one android; done;;
-  *) echo "unknown target $TARGET (desktop, macos, webos, android, tizen or windows)"; exit 1;;
+  *) echo "unknown target $TARGET (desktop, macos, webos, android, tizen, windows or linux)"; exit 1;;
 esac
 echo BUILD_OK
-[ $RUN = 1 ] && [ "$TARGET" = desktop ] && exec "$B/stremioorigin" "$ROOT/assets"
+[ $RUN = 1 ] && { [ "$TARGET" = desktop ] || [ "$TARGET" = linux ]; } && exec "$B/stremioorigin" "$ROOT/assets"
 exit 0

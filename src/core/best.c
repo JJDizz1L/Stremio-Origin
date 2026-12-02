@@ -1091,13 +1091,29 @@ static int webos_major(void) {
 static void *caps_worker(void *arg) {
   (void)arg;
   TvCaps c = FALLBACK;
+  int sure = 0, dtsCfg = -1, v = 0;
+#ifdef SB_LINUX
+  /* desktop: no TV pipeline to ask — mpv decodes everything itself, so the caps describe the display (maxRes from
+     its height) plus what mpv plays: DTS/TrueHD natively, HDR/DV shown tone-mapped, AV1 through dav1d (in hardware
+     when the Decoding setting's backend offers it). SB_TVCAPS below still overrides per field. */
+  {
+    int lines = plat_panel_lines();
+    c.maxRes = lines >= 2160 ? 2160 : 1080;
+    sure = lines > 0;
+    c.hdr = 1;
+    c.dv = 1;
+    c.av1 = 1;
+    c.dts = 1;
+    c.truehd = 1;
+  }
+#else
   char *r = plat_luna_call("luna://com.webos.service.tv.systemproperty/getSystemInfo", "{\"keys\":[\"UHD\"]}", 3000);
   cJSON *j = r ? cJSON_Parse(r) : NULL;
   free(r);
   const cJSON *u = cJSON_GetObjectItemCaseSensitive(j, "UHD");
   if (cJSON_IsTrue(u) || (cJSON_IsString(u) && !strcmp(u->valuestring, "true")))
     c.maxRes = 2160;
-  int sure = u != NULL;
+  sure = u != NULL;
   cJSON_Delete(j);
   if (!sure) {
     int lines = plat_panel_lines();
@@ -1122,7 +1138,7 @@ static void *caps_worker(void *arg) {
      - TrueHD: these TVs only pass it through to an eARC receiver and are silent without one: never counted.
      A wrong "no" only costs a little score; a wrong "yes" would pick a stream that plays without sound or
      picture, so every doubt is a no. */
-  int v = webos_major(), dtsCfg = -1;
+  v = webos_major();
   c.dts = 0;
   c.av1 = v >= 6 || (v == 5 && c.maxRes == 2160);
   c.truehd = 0;
@@ -1148,6 +1164,7 @@ static void *caps_worker(void *arg) {
   }
   cJSON_Delete(j);
   c.dts = dtsCfg == 1; /* what playback learned is applied on the main thread (caps_landed) */
+#endif
   const char *ov = getenv("SB_TVCAPS"); /* testing: SB_TVCAPS="maxRes=2160,hdr=1,dv=1,av1=0,dts=1,truehd=0" */
   if (ov) {
     int x;
@@ -1165,8 +1182,13 @@ static void *caps_worker(void *arg) {
     if ((p = strstr(ov, "truehd=")) && sscanf(p + 7, "%d", &x) == 1)
       c.truehd = x;
   }
+#ifdef SB_LINUX
+  fprintf(stderr, "[best] PC: %dp, HDR %d, Dolby Vision %d, AV1 %d, DTS %d, TrueHD %d\n", c.maxRes, c.hdr, c.dv,
+          c.av1, c.dts, c.truehd);
+#else
   fprintf(stderr, "[best] TV: %dp, HDR %d, Dolby Vision %d, AV1 %d, DTS %d, TrueHD %d (webOS %d)\n", c.maxRes, c.hdr,
           c.dv, c.av1, c.dts, c.truehd, v);
+#endif
   pthread_mutex_lock(&mailMu);
   mail.caps = c;
   mail.capsSure = sure;

@@ -159,6 +159,18 @@ Reports are welcome, with your device and system version: [Issues](https://githu
 ## Building
 One codebase serves every platform, and everything builds in Linux or WSL. `tools/release.sh build X.Y.Z` makes every package. See [Building](docs/building.md) for each platform, the tests and the code style.
 
+### Linux desktop (this branch: Arch / Omarchy)
+
+```bash
+# dependencies: SDL2, OpenGL (mesa), libmpv, curl, openssl, cmake + make (engine only)
+sudo pacman -S sdl2 mesa mpv curl openssl cmake make gcc
+tools/build.sh linux            # -> build/linux/stremioorigin
+tools/build-engine.sh linux     # -> build/linux/libsbengine.so (torrent playback)
+./build/linux/stremioorigin
+```
+
+Settings and cache live under `~/.local/share/StremioOrigin` and `~/.cache/StremioOrigin`. Only one instance at a time: two copies running together overwrite each other's settings.
+
 ## Support
 - [ko-fi.com/blueee123](https://ko-fi.com/blueee123)
 

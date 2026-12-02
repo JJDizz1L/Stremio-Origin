@@ -19,6 +19,7 @@ void p2p_pace(int playing, int buffering, double durationSec); /* the player, ab
 void p2p_player_closed(void); /* P2P streams and their data go; the engine stays warm a while */
 int p2p_moved_recently(
     void); /* the window changed place in the last 30 s (a USB drive went): a stream error then is worth one retry */
+void p2p_note_direct_play(void); /* a direct (non-torrent) title starts: a kept local cache is evicted */
 void p2p_pump(void);
 void p2p_shutdown(void);
 /* at exit: the engine stops (a few seconds at most) and its window files go */ /* once per frame */

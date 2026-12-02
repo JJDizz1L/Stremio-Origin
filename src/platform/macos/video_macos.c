@@ -870,6 +870,7 @@ static void keep_awake(int on) { /* a film playing keeps the display on; a previ
     awakeId = 0;
   }
 }
+void video_set_hwdec(const char *mode) { (void)mode; } /* fixed "auto-safe" (VideoToolbox): nothing to choose */
 void video_pump(void) {
   if (pending && ready()) {
     char u[4200];

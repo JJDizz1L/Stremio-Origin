@@ -14,6 +14,7 @@
 #include "core/keys.h"
 #include "core/i18n.h"
 #include "core/store.h"
+#include "core/video.h"
 #include "core/json.h"
 #include "core/addons.h"
 #include "core/best.h"
@@ -189,6 +190,15 @@ static const Opt DTSM[] = {
   { "auto", "Auto" }, { "convert", "Convert" }, { "off", "Off" }
 }; /* DTS sound: found out by playing, always converted, or left to the TV */
 static const Opt ASPECT[] = { { "fit", "Original" }, { "fill", "Fill the screen" }, { "zoom", "Zoom" } };
+/* Cache torrents locally: how much of the last torrent stays on disk */
+static const Opt CACHE_MB[] = { { "0", "Off" }, { "512", "512 MB" }, { "1024", "1 GB" }, { "2048", "2 GB" } };
+/* Decoding: the mpv backend (takes effect on the next title played) */
+static const Opt HWDEC[] = {
+  { "auto", "Auto" }, { "auto-safe", "Auto, safe" }, { "auto-copy", "Auto, copy-back" }, { "no", "Software" },
+  { "nvdec", "Nvidia NVDEC" }, { "nvdec-copy", "Nvidia NVDEC (copy-back)" }, { "vaapi", "VA-API (Intel/AMD)" },
+  { "vaapi-copy", "VA-API (copy-back)" }, { "vdpau", "VDPAU" }, { "cuda", "Nvidia CUDA" }, { "vulkan", "Vulkan" },
+  { "qsv", "Intel Quick Sync" }
+};
 /* the subtitles' size, smallest first; the values are core/subsize.h's ids (0..6 the first sizes, 7.. 10 % steps) */
 static const Opt SIZES[] = { { "0", "72%" },   { "1", "80%" },   { "7", "90%" },   { "2", "100%" }, { "8", "110%" },
                              { "3", "120%" },  { "9", "130%" },  { "4", "140%" },  { "10", "150%" }, { "5", "160%" },
@@ -226,7 +236,7 @@ static const Opt ACCENT_OPTS[] = { { "logo", "From the logo" },
 #define NCAT 11
 #define MAXROWS 48
 static Setting recsS[12 + RECS_MAX_LANGS];
-static Setting playBase[10], playS[10], subsS[9], audS[7], lookS[5], langS[2], keyS[5], addonS[40], acctS[1], supS[7],
+static Setting playBase[12], playS[12], subsS[9], audS[7], lookS[5], langS[2], keyS[5], addonS[40], acctS[1], supS[7],
     profS[4];
 static Opt subProviderOpts[ADDONS_MAX + 1];
 static char subProviderKeys[ADDONS_MAX][SUBS_PROVIDER_KEY_SIZE], subProviderNames[ADDONS_MAX][96];
@@ -681,6 +691,10 @@ static void play_layout(void) {
   iUsb = n;
   playS[n++] = playBase[5];
 #endif
+#ifdef SB_LINUX
+  playS[n++] = playBase[10]; /* Cache torrents locally, under the USB row */
+  playS[n++] = playBase[11]; /* Decoding, last: it only matters when the picture is wrong */
+#endif
   for (int i = 0; i < ncat; i++)
     if (cats[i].opts == playS) {
       cats[i].n = n;
@@ -717,13 +731,13 @@ static void caps_known(const TvCaps *c, void *ud) {
 }
 static void build(void) {
   set_s(&playBase[0], "seekStep", "Seek step", "How far Left / Right jumps in the player", SEEK, 5, "10");
-  set_s(&playBase[1], "bingeWatch", "Auto-play next episode", "When an episode ends, the next one starts", OO, 2,
-        "true");
-  set_s(&playBase[8], "autoSkipIntro", "Skip intros by themselves",
-        "Intro and recap: the button fills up and skips. Off, press it to skip", OO, 2, "false");
-  set_s(&playBase[9], "bufferAhead", "Buffer ahead",
-        "How much of the film is loaded ahead. Longer uses up to 1 or 2 GB of memory", BUFA, 3, "0");
-  set_s(&playBase[2], "aspectMode", "Picture size", "Original, fill the screen or zoom", ASPECT, 3, "fit");
+  set_s(&playBase[2], "aspectMode", "Picture size", "Original, fill the screen or zoom", ASPECT, 3,
+#ifdef SB_LINUX
+        "fill" /* a desktop window: the picture fills it by default */
+#else
+        "fit"
+#endif
+        );
   set_s(&playBase[3], "bgTrailer", "Background trailers", "A trailer plays in the focused card after a few seconds", OO,
         2, "true");
   set_s(&playBase[4], "autoBest", "Play the best stream automatically", "", OO, 2, "false");
@@ -731,6 +745,13 @@ static void build(void) {
         "Their picture is converted on this TV so it shows in Dolby Vision, not HDR10", OO, 2, "true");
   set_s(&playBase[6], "bgTrailerVol", "Volume", "The sound comes up softly to this level", SVOL, 10, "70");
   playBase[6].sub = 1; /* (shown right under the trailers while they are on: play_layout; drawn as theirs, set in) */
+#ifdef SB_LINUX
+  set_s(&playBase[10], "p2pCacheMB", "Cache torrents locally",
+        "Keep the last torrent on disk for fast replays, until another title plays. Gone on exit", CACHE_MB, 4, "0");
+  set_s(&playBase[11], "hwdecMode", "Decoding",
+        "Auto lets mpv choose. Lines or glitches in the picture: try Software. Takes effect on the next title played",
+        HWDEC, 12, "auto");
+#endif
   usb_row();
   set_s(&subsS[0], "subsLang", "Default subtitles", "Chosen by itself when a film starts", COMMON_LANGUAGES, sizeof COMMON_LANGUAGES / sizeof *COMMON_LANGUAGES, "eng");
   set_s(&subsS[1], "subsProvider", "Preferred subtitle add-on",
@@ -1065,6 +1086,10 @@ int settings_apply_pref(const char *k, const char *v) {
   } /* no language twice; the rows for more languages come and go */
   if (!strcmp(k, "bingeWatch"))
     store_set("enableNextVideo", v);
+#ifdef SB_LINUX
+  if (!strcmp(k, "hwdecMode"))
+    video_set_hwdec(v);
+#endif
   if (!strcmp(k, "bgTrailer"))
     play_layout();
   if (!strcmp(k, "accent"))
@@ -1165,6 +1190,10 @@ static void set_val(Setting *o, const char *v, int dir) {
   } /* no language twice (the second list never offers the main one); the rows for more languages come and go */
   if (!strcmp(o->k, "bgTrailer"))
     play_layout(); /* its volume row comes and goes with it, right under it */
+#ifdef SB_LINUX
+  if (!strcmp(o->k, "hwdecMode"))
+    video_set_hwdec(v); /* live for the next title played */
+#endif
   if (!strcmp(o->k, "homeLayout"))
     recs_rows_again(); /* "Card opens after" is there only with the cinematic Home */
   if (!strncmp(o->k, "adOn_", 5)) {

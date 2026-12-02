@@ -65,7 +65,7 @@ static char stateDir[1024], cacheDir[1024];
 static double idleSince; /* seconds: the engine stops some minutes after the last P2P stream went */
 
 /* what the TV has, read when the engine starts, and what was chosen from it */
-enum { LOC_FLASH, LOC_RAM, LOC_DISK, LOC_USB };
+enum { LOC_FLASH, LOC_RAM, LOC_DISK, LOC_USB, LOC_CACHE };
 typedef struct {
   int memTotal, memFree, cpus, tier; /* MB, MB, cores, 0 small 1 medium 2 large */
   int loc;
@@ -79,7 +79,7 @@ typedef struct {
 } Prof;
 static Prof PF;
 static const char *loc_name(int l) {
-  return l == LOC_FLASH ? "flash" : l == LOC_RAM ? "memory" : l == LOC_USB ? "usb" : "disk";
+  return l == LOC_FLASH ? "flash" : l == LOC_RAM ? "memory" : l == LOC_USB ? "usb" : l == LOC_CACHE ? "cache" : "disk";
 }
 /* a move of the window to another place, worked out on a thread and applied by p2p_pump */
 static int relocating;
@@ -88,6 +88,60 @@ static Prof relocTo;
 static double relocAt, relocLook;
 static unsigned relocSerial;
 
+static void rm_tree(const char *dir);
+/* the kept local cache ("Cache torrents locally"): the last torrent's payload, held on disk after
+   the player closes and reused when the same torrent plays again. Evicted when a different title
+   plays (any torrent or direct stream), when the setting goes off, and on exit. */
+static char keptIh[41], keptRoot[1024];
+static long cache_mb(void) {
+  long m = atol(store_get("p2pCacheMB", "0"));
+  return m == 512 || m == 1024 || m == 2048 ? m : 0;
+} /* the setting's size, else off */
+static void cache_root(char *o, size_t n) {
+  const char *e = getenv("SB_P2P_CACHE");
+  if (e && e[0]) {
+    snprintf(o, n, "%s/engine", e);
+    return;
+  }
+  const char *xdg = getenv("XDG_CACHE_HOME");
+  char base[1024];
+  if (xdg && xdg[0])
+    snprintf(base, sizeof base, "%s", xdg);
+  else {
+    const char *h = getenv("HOME");
+    if (h && h[0])
+      snprintf(base, sizeof base, "%s/.cache", h);
+    else
+      snprintf(base, sizeof base, "%s/cache", store_data_dir());
+  }
+  snprintf(o, n, "%s/StremioOrigin/engine", base);
+}
+static void mkpath(char *dir) { /* mkdir -p for usable_dir's single-level parent step */
+  for (char *p = dir + 1; *p; p++)
+    if (*p == '/') {
+      *p = 0;
+      mkdir(dir, 0755);
+      *p = '/';
+    }
+  mkdir(dir, 0755);
+}
+static void evict_kept(void) { /* the kept cache goes now (a different title plays, the setting went off) */
+  if (!keptRoot[0]) {
+    keptIh[0] = 0;
+    return;
+  }
+  rm_tree(keptRoot);
+  rmdir(keptRoot);
+  keptRoot[0] = 0;
+  keptIh[0] = 0;
+  fprintf(stderr, "[p2p] local cache evicted\n");
+}
+static void kept_invalidate(const char *ih) { /* that torrent's payload was deleted by the engine: no cache of it left */
+  if (ih && ih[0] && !strcmp(keptIh, ih)) {
+    keptRoot[0] = 0;
+    keptIh[0] = 0;
+  }
+}
 /* the one P2P stream being resolved / played */
 static struct {
   int on;
@@ -297,9 +351,11 @@ static long want_window(double bps) {
   return w;
 }
 static long want_for(const Prof *P, double bps,
-                     uint64_t size) { /* a USB drive: the whole film (seeks back and forth stay on it) */
-  if (P->loc == LOC_USB)
-    return size ? (long)(size / MB) + 64 : P->wmax;
+                     uint64_t size) { /* a USB drive or the local cache: the whole film (seeks back and forth stay on it) */
+  if (P->loc == LOC_USB || P->loc == LOC_CACHE) {
+    long w = size ? (long)(size / MB) + 64 : P->wmax;
+    return w > P->wmax ? P->wmax : w;
+  }
   return want_window(bps);
 }
 static long clamp_in(const Prof *P, long want, long room) {
@@ -355,6 +411,34 @@ static void choose_profile(Prof *P) {
       return;
     }
     fprintf(stderr, "[p2p] usb %s not usable now (%ld MB free)\n", d.mnt, uf);
+  }
+  /* the local cache ("Cache torrents locally"): up to the setting's MB on disk, kept between plays */
+  {
+    long mb = cache_mb();
+    if (mb > 0) {
+      char cr[1024];
+      cache_root(cr, sizeof cr);
+      mkpath(cr);
+      if (usable_dir(cr)) {
+        long cf = free_mb(cr), res = 64, bud = cf < 0 ? -1 : cf - res;
+        if (bud > mb)
+          bud = mb;
+        if (bud >= W_GOOD) {
+          P->loc = LOC_CACHE;
+          snprintf(P->root, sizeof P->root, "%s", cr);
+          P->budget = bud;
+          P->reserve = cf - bud;
+          P->wmax = mb;
+          P->seg = 0; /* usable_dir already proved hole punching: the torrent's own files */
+          P->target = want_for(P, 0, 0);
+          P->window = clamp_in(P, P->target, P->budget);
+          fprintf(stderr, "[p2p] window in cache %s, %ld MB free, %ld MB now, up to %ld MB\n", P->root, cf, P->window,
+                  bud);
+          return;
+        }
+        fprintf(stderr, "[p2p] local cache %s not usable now (%ld MB free)\n", cr, cf);
+      }
+    }
   }
 #if SB_P2P_DISK_ONLY
   /* a desktop: the window in the app's data folder on its disk, kept as 16 MB segment files (the engine cannot free
@@ -515,14 +599,23 @@ static void *engine_start(void *a) {
   choose_profile(&PF);
   snprintf(cacheDir, sizeof cacheDir, "%s", PF.root);
   snprintf(stateDir, sizeof stateDir, "%s/cache/engine-state", store_data_dir());
-  rm_tree(cacheDir);
-  mkdir(cacheDir, 0755);
-  {
-    char c[1100];
-    snprintf(c, sizeof c, "%s/cache", store_data_dir());
-    mkdir(c, 0755);
+  int reuse = keptIh[0] && R.ih[0] && !strcmp(R.ih, keptIh) &&
+              !strcmp(cacheDir, keptRoot); /* the same torrent again: its files are still there */
+  if (reuse) {
+    fprintf(stderr, "[p2p] reusing local cache for %s\n", R.ih);
+    mkdir(cacheDir, 0755);
+  } else {
+    rm_tree(cacheDir);
+    mkdir(cacheDir, 0755);
+    {
+      char c[1100];
+      snprintf(c, sizeof c, "%s/cache", store_data_dir());
+      mkdir(c, 0755);
+    }
+    mkdir(stateDir, 0755); /* the DHT table stays between runs */
   }
-  mkdir(stateDir, 0755); /* the DHT table stays between runs */
+  if (!reuse && keptRoot[0])
+    evict_kept(); /* anything kept is gone now (wiped above, or another place) */
   int r =
       E->start(stateDir, cacheDir, (uint64_t)PF.window * MB, upload_bps(), mem_cache_bytes(), (uint64_t)PF.seg * MB);
   if (r) {
@@ -545,6 +638,14 @@ static void *engine_stop(void *a) {
   ENG_SET(ENG_OFF);
   return NULL;
 }
+/* the engine parked with a kept cache: stopped, but the payload stays on disk for the next play */
+static void *engine_park(void *a) {
+  (void)a;
+  E->stop();
+  ENG_SET(ENG_OFF);
+  fprintf(stderr, "[p2p] engine parked, local cache kept in %s\n", cacheDir);
+  return NULL;
+}
 /* left-overs of a run that did not end well (a crash, the TV switched off): in RAM they would hold memory until the
    TV restarts. Swept once at start, on a thread */
 static void *sweep(void *a) {
@@ -553,6 +654,9 @@ static void *sweep(void *a) {
   char p[1024];
   flash_root(p, sizeof p);
   rm_tree(p);
+  cache_root(p, sizeof p);
+  rm_tree(p);
+  rmdir(p); /* a kept cache from a run that never exited cleanly */
 #if !SB_P2P_DISK_ONLY
   tmp_root(p, sizeof p, 0);
   rm_tree(p);
@@ -706,6 +810,8 @@ void p2p_resolve(const char *url, P2pCb cb, void *ud) {
     fail(T("Couldn’t start the P2P engine"));
     return;
   }
+  if (keptIh[0] && strcmp(keptIh, R.ih))
+    evict_kept(); /* another torrent now: the kept cache makes room */
   p += 40;
   R.want = -1;
   if (*p == '/') {
@@ -760,7 +866,12 @@ void p2p_cancel(void) {
   R.cb = NULL;
   if (E && ENG() == ENG_ON)
     E->remove(R.ih);
+  kept_invalidate(R.ih);
   idleSince = now_s();
+}
+/* a direct (non-torrent) title starts: the kept torrent cache makes room for it */
+void p2p_note_direct_play(void) {
+  evict_kept();
 }
 const char *p2p_status(void) {
   return R.on ? R.status : "";
@@ -831,7 +942,9 @@ int p2p_peer_line(char *out, int cap) {
   fmt_rate(A.rate, sp, sizeof sp);
   snprintf(pe, sizeof pe, "%u", st.peers);
   snprintf(out, cap, "%s  ·  %s%s", T1("{n} peers", "n", pe), sp,
-           PF.loc == LOC_USB ? "  ·  USB" : ""); /* the buffer on the USB drive: said after the speed */
+           PF.loc == LOC_USB ? "  ·  USB" : PF.loc == LOC_CACHE ? "  ·  cache"
+                                                               : ""); /* the buffer on the USB drive or in the local
+                                                                          cache: said after the speed */
   return 1;
 }
 
@@ -1004,6 +1117,7 @@ const char *p2p_wait_reason(int waiting) {
 
 void p2p_shutdown(void) {
   usb_shutdown();
+  evict_kept(); /* wipe on exit: the local cache never survives a restart */
   if (!E)
     return;
   for (int i = 0; i < 300 && (ENG() == ENG_STARTING || ENG() == ENG_STOPPING); i++)
@@ -1021,6 +1135,25 @@ void p2p_shutdown(void) {
 void p2p_player_closed(void) {
   if (R.on)
     p2p_cancel();
+  if (E && ENG() == ENG_ON && cache_mb() > 0 && A.ih[0] && PF.loc == LOC_CACHE) {
+    /* kept for the next play of this torrent: the engine stops, the payload stays */
+    snprintf(keptIh, sizeof keptIh, "%s", A.ih);
+    snprintf(keptRoot, sizeof keptRoot, "%s", cacheDir);
+    memset(&A, 0, sizeof A);
+    idleSince = 0;
+    ENG_SET(ENG_STOPPING);
+    pthread_t th;
+    if (!pthread_create(&th, NULL, engine_park, NULL)) {
+      pthread_detach(th);
+      return;
+    }
+    ENG_SET(ENG_ON);
+    E->remove_all();
+    evict_kept();
+    idleSince = now_s(); /* the park never started: fall back to deleting */
+    return;
+  }
+  evict_kept(); /* the setting is off (or nothing cached there): nothing stays behind */
   if (E && ENG() == ENG_ON)
     E->remove_all(); /* the engine deletes each P2P stream's payload with it */
   memset(&A, 0, sizeof A);
@@ -1102,6 +1235,7 @@ void p2p_pump(void) {
     if (n == -2) {
       fprintf(stderr, "[p2p] %s: %s\n", R.ih, E->error(R.ih));
       E->remove(R.ih);
+      kept_invalidate(R.ih);
       fail(T("No peers found for this P2P stream"));
       return;
     }
@@ -1113,6 +1247,7 @@ void p2p_pump(void) {
     if (idx < 0) {
       fprintf(stderr, "[p2p] %s: file #%d is not a video of this P2P stream's %d file(s)\n", R.ih, R.want, n);
       E->remove(R.ih);
+      kept_invalidate(R.ih);
       fail(T("The file isn’t in this P2P pack"));
       return;
     }

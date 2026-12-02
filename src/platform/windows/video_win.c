@@ -856,6 +856,7 @@ static void keep_awake(int on) { /* a film playing keeps the screen on; a previe
   awake = on;
   SetThreadExecutionState(ES_CONTINUOUS | (on ? ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED : 0));
 }
+void video_set_hwdec(const char *mode) { (void)mode; } /* fixed backend: nothing to choose */
 void video_pump(void) {
   if (pending && ready()) {
     char u[4200];

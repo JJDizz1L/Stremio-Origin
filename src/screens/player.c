@@ -3100,7 +3100,11 @@ static void aspect_load(void) {
   aspect_key(k, sizeof k);
   const char *a = store_get(k, "");
   if (!*a)
+#ifdef SB_LINUX
+    a = store_get("aspectMode", "fill"); /* a desktop window: the picture fills it by default */
+#else
     a = store_get("aspectMode", "fit");
+#endif
   snprintf(P.aspect, sizeof P.aspect, "%s", strcmp(a, "stretch") ? a : "fit");
 }
 /* the web sizes the picture's box (Fill / Zoom go past the screen); a TV's plane blanks for a rectangle that leaves
@@ -3816,6 +3820,86 @@ static int src_find(unsigned tok) {
       return i;
   return -1;
 }
+/* found stream sources, kept for the session (text only): the sources tray shows them at once
+   instead of asking the addons again. Memory only: gone when the app closes, fresh next start. */
+#define SCACHE_G 16
+#define SCACHE_N 64
+static struct {
+  char key[160];
+  int ng;
+  struct {
+    char name[96];
+    Stream *items;
+    int n;
+  } g[SCACHE_G];
+} scache[SCACHE_N];
+static int scacheN;
+static void scache_key(char *o, size_t n) {
+  snprintf(o, n, "%s|%s", P.type, P.srcs.vid);
+}
+static int scache_find(const char *key) {
+  for (int i = 0; i < scacheN; i++)
+    if (!strcmp(scache[i].key, key))
+      return i;
+  return -1;
+}
+static void scache_store(int gi) { /* a finished group lands in the session cache */
+  __typeof__(P.srcs.g[0]) *g = &P.srcs.g[gi];
+  if (!g->items || !g->n)
+    return;
+  char key[160];
+  scache_key(key, sizeof key);
+  int e = scache_find(key);
+  if (e < 0) {
+    if (scacheN >= SCACHE_N)
+      return;
+    e = scacheN++;
+    snprintf(scache[e].key, sizeof scache[e].key, "%s", key);
+  }
+  const char *name = g->addon.name;
+  int s = -1;
+  for (int i = 0; i < scache[e].ng; i++)
+    if (!strcmp(scache[e].g[i].name, name))
+      s = i;
+  if (s < 0) {
+    if (scache[e].ng >= SCACHE_G)
+      return;
+    s = scache[e].ng++;
+    snprintf(scache[e].g[s].name, sizeof scache[e].g[s].name, "%s", name);
+  }
+  free(scache[e].g[s].items);
+  scache[e].g[s].items = malloc(sizeof(Stream) * (size_t)g->n);
+  if (!scache[e].g[s].items) {
+    scache[e].g[s].n = 0;
+    return;
+  }
+  memcpy(scache[e].g[s].items, g->items, sizeof(Stream) * (size_t)g->n);
+  scache[e].g[s].n = g->n; /* Stream is flat text: a copy is a copy */
+}
+static void scache_install(void) { /* the tray's groups take what an earlier visit found */
+  char key[160];
+  scache_key(key, sizeof key);
+  int e = scache_find(key);
+  if (e < 0)
+    return;
+  for (int i = 0; i < P.srcs.ng; i++) {
+    __typeof__(P.srcs.g[0]) *g = &P.srcs.g[i];
+    for (int s = 0; s < scache[e].ng; s++)
+      if (!strcmp(scache[e].g[s].name, g->addon.name) && scache[e].g[s].n > 0) {
+        Stream *cp = malloc(sizeof(Stream) * (size_t)scache[e].g[s].n);
+        if (!cp)
+          break;
+        memcpy(cp, scache[e].g[s].items, sizeof(Stream) * (size_t)scache[e].g[s].n);
+        free(g->items);
+        g->items = cp;
+        g->n = scache[e].g[s].n;
+        free(g->h);
+        g->h = calloc(g->n ? g->n : 1, sizeof(float));
+        g->st = 2;
+        break;
+      }
+  }
+}
 static void on_src_part(StreamGroup *g, int gi, void *ud) {
   (void)gi;
   int k = P.open ? src_find((unsigned)(uintptr_t)ud) : -1;
@@ -3861,6 +3945,8 @@ static void on_src_done(int total, void *ud) {
     }
   }
   g->st = g->n ? 2 : 3;
+  if (g->st == 2)
+    scache_store(k); /* found sources stay for the session */
   int any = 0;
   for (int i = 0; i < g->n; i++)
     if (g->items[i].url[0])
@@ -3922,6 +4008,7 @@ static void srcs_begin(const char *vid) {
   }
   free(addons);
   P.srcs.ng = n;
+  scache_install(); /* found earlier this session: already there, no asking again */
 }
 /* a stream row's height: its name (up to 3 lines) and its words (up to 6), each cut with an ellipsis past that */
 #define SN_PX 27 /* a stream's name: 27 px on 34 */
@@ -5383,6 +5470,11 @@ static void start_video(void) {
   load_emb_tracks();
   P.subAutoReady = 1;
   auto_sub();
+  if (!P.isTrailer && P.vid[0]) {
+    srcs_begin(P.vid);
+    for (int i = 0; i < P.srcs.ng; i++)
+      src_ask(i);
+  } /* the sources found while it plays: the tray shows them at once */
 }
 static char nextAlt[SB_URL_MAX];
 void player_fallback(const char *url) {
@@ -5697,6 +5789,8 @@ static void play_stream(const Stream *s, const char *vid, double startAt) {
   sb_stream_info(s, info, sizeof info);
   snprintf(P.sname, sizeof P.sname, "%s", info);
   snprintf(P.saddon, sizeof P.saddon, "%s", s->addon);
+  if (strncmp(s->url, "p2p://", 6))
+    p2p_note_direct_play(); /* a direct title evicts a kept torrent cache */
   if (!P.isTrailer && strcmp(P.type, "other"))
     sb_remember_stream(P.id, P.vid, s); /* the P2P stream itself, resolved again next time */
   if (!strncmp(P.url, "ytid:", 5)) { /* a YouTube video: found as the trailers are, behind the title art */

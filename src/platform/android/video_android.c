@@ -358,6 +358,7 @@ void video_set_surface(int w, int h) {
 int video_audio_unsupported(void) {
   return S.audioBad != 0;
 }
+void video_set_hwdec(const char *mode) { (void)mode; } /* ExoPlayer chooses itself: nothing to choose */
 void video_pump(void) {
   JNIEnv *e = env();
   if (!cls || !e)

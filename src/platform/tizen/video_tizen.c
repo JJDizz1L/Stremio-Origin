@@ -343,6 +343,7 @@ void video_set_surface(int w, int h) { (void)w; (void)h; }
 int video_audio_unsupported(void) { return audioUnsup; } /* (the TV refused the file's sound: its error 0x..2e) */
 int video_edge_colors(uint32_t *out4) { (void)out4; return 0; }
 
+void video_set_hwdec(const char *mode) { (void)mode; } /* the TV decodes in its own pipeline: nothing to choose */
 void video_pump(void) {
   if (atomic_exchange(&pauseFromHost, false) && st != VID_IDLE)
     video_pause();

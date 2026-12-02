@@ -190,6 +190,7 @@ void video_set_window(float x, float y, float w, float h) {
     fprintf(stderr, "[video] window %s\n", t);
   }
 }
+void video_set_hwdec(const char *mode) { (void)mode; } /* simulated playback: no decoder to choose */
 void video_pump(void) {
   double now = SDL_GetTicks() / 1000.0;
   if (st == VID_LOADING && fails && now >= t0) {

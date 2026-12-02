@@ -964,6 +964,7 @@ void video_set_volume(int pct, int easeMs) {
     snprintf(b, sizeof b, "{\"mediaId\":\"%s\",\"volume\":%d}", mid, pct);
   call("setVolume", b, NULL, NULL);
 }
+void video_set_hwdec(const char *mode) { (void)mode; } /* the TV decodes in its own pipeline: nothing to choose */
 void video_pause(void) {
   pthread_mutex_lock(&mu);
   pauseWanted = 1;
@@ -1305,3 +1306,5 @@ void video_pump(void) {
     seek_now(t);
   }
 }
+
+void video_render(void) {}
