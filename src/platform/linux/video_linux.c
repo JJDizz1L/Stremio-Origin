@@ -77,19 +77,19 @@ static void update_tracks(void) {
         snprintf(tr->name, sizeof tr->name, "%s", title ? title : (lang ? lang : "audio"));
         snprintf(tr->codec, sizeof tr->codec, "%s", codec ? codec : "");
         tr->channels = channels > 0 ? channels : 2;
-        if (selected) curAud = naud - 1;
+        if (selected) curAud = tr->idx;
       } else if (!strcmp(type, "sub") && ntxt < 24) {
         VidTrack *tr = &txt[ntxt++];
         memset(tr, 0, sizeof *tr);
         tr->idx = id;
         snprintf(tr->lang, sizeof tr->lang, "%s", lang ? lang : "");
         snprintf(tr->name, sizeof tr->name, "%s", title ? title : (lang ? lang : "sub"));
-        if (selected) curTxt = ntxt - 1;
+        if (selected) curTxt = tr->idx;
       }
     }
   }
   mpv_free_node_contents(&node);
-  if (naud > 0 && curAud < 0) curAud = 0;
+  if (naud > 0 && curAud < 0) curAud = aud[0].idx;
 }
 
 static void process_events(void) {
@@ -330,16 +330,45 @@ int video_hdr(char *out, int cap) {
 }
 int video_audio_tracks(VidTrack *out, int max) { int n = naud < max ? naud : max; for (int i = 0; i < n; i++) out[i] = aud[i]; return naud; }
 int video_audio_current(void) { return curAud; }
-void video_select_audio(int idx) {
-  if (!mpvH) return;
-  if (idx < 0 || idx >= naud) { mpv_set_property_string(mpvH, "aid", "no"); curAud = -1; return; }
-  char buf[32]; snprintf(buf, sizeof buf, "%d", aud[idx].idx); mpv_set_property_string(mpvH, "aid", buf); curAud = idx;
+void video_select_audio(int idx) { /* idx: the mpv aid (tracks[].idx), -1 = off */
+  if (!mpvH)
+    return;
+  if (idx < 0) {
+    mpv_set_property_string(mpvH, "aid", "no");
+    curAud = -1;
+    return;
+  }
+  for (int i = 0; i < naud; i++)
+    if (aud[i].idx == idx) {
+      char buf[32];
+      snprintf(buf, sizeof buf, "%d", idx);
+      mpv_set_property_string(mpvH, "aid", buf);
+      curAud = idx;
+      fprintf(stderr, "[video] audio aid %d (%s)\n", idx, aud[i].lang);
+      return;
+    }
+  mpv_set_property_string(mpvH, "aid", "no");
+  curAud = -1;
 }
 int video_text_tracks(VidTrack *out, int max) { int n = ntxt < max ? ntxt : max; for (int i = 0; i < n; i++) out[i] = txt[i]; return ntxt; }
-void video_select_text(int idx) {
-  if (!mpvH) return;
-  if (idx < 0 || idx >= ntxt) { mpv_set_property_string(mpvH, "sid", "no"); curTxt = -1; return; }
-  char buf[32]; snprintf(buf, sizeof buf, "%d", txt[idx].idx); mpv_set_property_string(mpvH, "sid", buf); curTxt = idx;
+void video_select_text(int idx) { /* idx: the mpv sid (tracks[].idx), -1 = off */
+  if (!mpvH)
+    return;
+  if (idx < 0) {
+    mpv_set_property_string(mpvH, "sid", "no");
+    curTxt = -1;
+    return;
+  }
+  for (int i = 0; i < ntxt; i++)
+    if (txt[i].idx == idx) {
+      char buf[32];
+      snprintf(buf, sizeof buf, "%d", idx);
+      mpv_set_property_string(mpvH, "sid", buf);
+      curTxt = idx;
+      return;
+    }
+  mpv_set_property_string(mpvH, "sid", "no");
+  curTxt = -1;
 }
 void video_set_window(float x, float y, float w, float h) {
   winX = (int)x;
