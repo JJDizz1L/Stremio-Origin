@@ -171,6 +171,15 @@ tools/build-engine.sh linux     # -> build/linux/libsbengine.so (torrent playbac
 
 Settings and cache live under `~/.local/share/StremioOrigin` and `~/.cache/StremioOrigin`. Only one instance at a time: two copies running together overwrite each other's settings.
 
+### Arch package
+
+```bash
+cd packaging/linux
+makepkg -sri   # builds stremio-origin-*.pkg.tar.zst and installs it
+```
+
+Installs `/usr/bin/stremioorigin`, the torrent engine under `/usr/lib/stremio-origin`, assets under `/usr/share/stremio-origin`, plus a launcher entry and icon. Launch it from your app launcher as Stremio Origin, or run `stremioorigin` in a terminal.
+
 ## Support
 - [ko-fi.com/blueee123](https://ko-fi.com/blueee123)
 
