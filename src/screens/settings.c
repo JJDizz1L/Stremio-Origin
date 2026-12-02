@@ -731,6 +731,12 @@ static void caps_known(const TvCaps *c, void *ud) {
 }
 static void build(void) {
   set_s(&playBase[0], "seekStep", "Seek step", "How far Left / Right jumps in the player", SEEK, 5, "10");
+  set_s(&playBase[1], "bingeWatch", "Auto-play next episode", "When an episode ends, the next one starts", OO, 2,
+        "true");
+  set_s(&playBase[8], "autoSkipIntro", "Skip intros by themselves",
+        "Intro and recap: the button fills up and skips. Off, press it to skip", OO, 2, "false");
+  set_s(&playBase[9], "bufferAhead", "Buffer ahead",
+        "How much of the film is loaded ahead. Longer uses up to 1 or 2 GB of memory", BUFA, 3, "0");
   set_s(&playBase[2], "aspectMode", "Picture size", "Original, fill the screen or zoom", ASPECT, 3,
 #ifdef SB_LINUX
         "fill" /* a desktop window: the picture fills it by default */
